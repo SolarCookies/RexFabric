@@ -85,6 +85,7 @@ constexpr float kChoiceListHeight = 20.0f;
 constexpr const char* kVariablePayload = "REXFABRIC_VARIABLE";
 constexpr const char* kRoutinePayload = "REXFABRIC_ROUTINE";
 constexpr const char* kDispatcherPayload = "REXFABRIC_DISPATCHER";
+constexpr const char* kComponentPayload = "REXFABRIC_COMPONENT";
 
 // What a variable or dispatcher dropped on the canvas can become, in the order the menu offers them.
 constexpr std::array<const char*, 5> kVariableNodes = {"var.get", "var.set", "var.branch", "var.increment", "var.decrement"};
@@ -114,7 +115,10 @@ std::optional<DecodedPin> DecodePin(ed::PinId id) {
 
 ImU32 PinColor(PinKind kind) {
   switch (kind) {
-    case PinKind::kExec: return IM_COL32(240, 240, 240, 255);
+    case PinKind::kExec: {
+      const GraphLook* look = CurrentGraphLook();
+      return look != nullptr ? ImGui::ColorConvertFloat4ToU32(look->exec) : IM_COL32(240, 240, 240, 255);
+    }
     case PinKind::kBool: return IM_COL32(220, 70, 70, 255);
     case PinKind::kInt: return IM_COL32(80, 220, 190, 255);
     case PinKind::kFloat: return IM_COL32(140, 230, 100, 255);
@@ -126,6 +130,7 @@ ImU32 PinColor(PinKind kind) {
     case PinKind::kAny: return IM_COL32(190, 190, 190, 255);
     case PinKind::kEnum: return IM_COL32(40, 175, 120, 255);
     case PinKind::kStruct: return IM_COL32(50, 100, 215, 255);
+    case PinKind::kComponent: return IM_COL32(235, 200, 60, 255);
   }
   return IM_COL32(190, 190, 190, 255);
 }
@@ -202,6 +207,7 @@ const char* KindLabel(PinKind kind) {
     case PinKind::kObject: return "Object";
     case PinKind::kEnum: return "Enum";
     case PinKind::kStruct: return "Struct";
+    case PinKind::kComponent: return "Component";
     default: return "Any";
   }
 }
@@ -402,6 +408,7 @@ void GraphView::DrawSidebar() {
   DrawRoutines(RoutineKind::kMacro);
   DrawVariables();
   DrawDispatchers();
+  DrawComponents();
 }
 
 // Left --------------------------------------------------------------------------------------------------
@@ -410,6 +417,11 @@ bool GraphView::SectionHeader(const char* title, const char* add_tooltip, bool c
   ImGui::Spacing();
   ImGui::AlignTextToFramePadding();
   ImGui::TextUnformatted(title);
+  // A section with nothing to add here has no button.
+  if (add_tooltip == nullptr) {
+    ImGui::Separator();
+    return false;
+  }
   const float button = ImGui::GetFrameHeight();
   ImGui::SameLine(0.0f, 0.0f);
   ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(ImGui::GetContentRegionAvail().x - button, 0.0f));
@@ -528,6 +540,27 @@ void GraphView::DrawVariables() {
     if (selected_variable_ == removed) focus_ = Focus::kNone;
     Edited();
   }
+}
+
+// An avatar class's components, as its editor has them (inherited first): each dragged onto the graph is a Get
+// Component of it. Only in a class's own graph, whose Self has them.
+void GraphView::DrawComponents() {
+  if (!document_ || document_->graph().self_class().empty()) return;
+  SectionHeader("Components", nullptr, false);
+  const std::vector<std::pair<std::string, std::string>> components = graph::ComponentsOfClass(document_->graph().self_class());
+  for (const auto& [name, type] : components) {
+    ImGui::PushID(name.c_str());
+    Swatch(PinColor(PinKind::kComponent));
+    ImGui::Selectable(name.c_str(), false);
+    if (ImGui::BeginDragDropSource()) {
+      ImGui::SetDragDropPayload(kComponentPayload, name.data(), name.size());
+      ImGui::Text("Get %s", name.c_str());
+      ImGui::EndDragDropSource();
+    }
+    ImGui::SetItemTooltip("%s\nDrag onto the graph for a reference to it, to get and set its values", type.c_str());
+    ImGui::PopID();
+  }
+  if (components.empty()) ImGui::TextDisabled("None yet: add them in the class's Components");
 }
 
 void GraphView::DrawDispatchers() {
@@ -709,7 +742,7 @@ void GraphView::DrawCanvas() {
   ed::SetCurrentEditor(nullptr);
 
   const bool empty = std::none_of(graph.nodes().begin(), graph.nodes().end(), [this](const Node& node) { return node.owner == owner_; });
-  if (empty) ImGui::GetWindowDrawList()->AddText(ImVec2(canvas_min.x + 16.0f, canvas_min.y + 12.0f), IM_COL32(255, 255, 255, 110), "Right click to add a node. Start with an event: On Frame, Key Pressed, Before Function.");
+  if (empty) ImGui::GetWindowDrawList()->AddText(ImVec2(canvas_min.x + 16.0f, canvas_min.y + 12.0f), ImGui::GetColorU32(ImGuiCol_TextDisabled), "Right click to add a node. Start with an event: On Frame, Key Pressed, Before Function.");
 }
 
 void GraphView::FitView() {
@@ -1242,7 +1275,14 @@ void GraphView::DrawAddMenu() {
       if (!pending) return;
       const PinType pending_type = pending_pin_->output ? graph::OutputType(graph, pending_pin_->ref) : pending->type;
       const std::vector<Pin>& side = pending_pin_->output ? pins.inputs : pins.outputs;
-      const bool fits = std::any_of(side.begin(), side.end(), [&](const Pin& pin) { return pending_pin_->output ? MayFit(pending_type, pin.type) : MayFit(pin.type, pending_type); });
+      // A plain Any takes anything, so a node only fits a typed pin through a pin of its own type: dragged from a struct,
+    // the nodes that use that struct, not everything that takes any value. A wildcard (a reroute) still fits.
+    const auto plain_any = [](const Pin& pin) { return !pin.wildcard && pin.type.kind == PinKind::kAny && pin.type.container == graph::PinContainer::kSingle; };
+    const bool typed = !(pending_type.kind == PinKind::kAny && pending_type.container == graph::PinContainer::kSingle) && !pending->wildcard;
+    const bool fits = std::any_of(side.begin(), side.end(), [&](const Pin& pin) {
+      if (typed && plain_any(pin)) return false;
+      return pending_pin_->output ? MayFit(pending_type, pin.type) : MayFit(pin.type, pending_type);
+    });
       if (!fits) return;
     }
     entries.push_back({std::move(label), std::move(category), desc.id, std::move(settings), description, &desc.keywords});
@@ -1267,6 +1307,20 @@ void GraphView::DrawAddMenu() {
       for (const std::string& path : ContentPaths(picks->kind, mod)) {
         Node prototype = Prototype(*desc, {{picks->name, path}});
         offer(*desc, graph::TitleOf(prototype), desc->category + "/" + std::string(content::NameOf(path)), {{picks->name, path}}, &desc->description);
+      }
+      continue;
+    }
+    // A Get Component of each component Self has; and a Get and a Set of each property of every component type, so a
+    // component's dragged pin finds its type's.
+    if (desc->id == graph::kGetComponent && !graph.self_class().empty()) {
+      for (const std::string& name : graph::ComponentNamesOf(Prototype(*desc, {}), graph)) offer(*desc, "Get " + name, desc->category + "/Self", {{std::string(graph::kComponentSetting), name}}, &desc->description);
+    }
+    if (std::any_of(desc->settings.begin(), desc->settings.end(), [](const graph::SettingDesc& setting) { return setting.kind == graph::SettingKind::kComponentProperty; })) {
+      for (const std::string& type : graph::ComponentTypes()) {
+        for (const std::string& property : graph::ComponentPropertiesOf(type)) {
+          const Settings settings = {{std::string(graph::kComponentTypeSetting), type}, {std::string(graph::kComponentPropertySetting), property}};
+          offer(*desc, graph::TitleOf(Prototype(*desc, settings)), desc->category + "/" + std::string(content::NameOf(type)), settings, &desc->description);
+        }
       }
       continue;
     }
@@ -1376,10 +1430,16 @@ void GraphView::AcceptDrop(const ImVec2& at) {
   const ImGuiPayload* variable = ImGui::AcceptDragDropPayload(kVariablePayload);
   const ImGuiPayload* routine = variable ? nullptr : ImGui::AcceptDragDropPayload(kRoutinePayload);
   const ImGuiPayload* dispatcher = variable || routine ? nullptr : ImGui::AcceptDragDropPayload(kDispatcherPayload);
-  if (!variable && !routine && !dispatcher) return;
+  const ImGuiPayload* component = variable || routine || dispatcher ? nullptr : ImGui::AcceptDragDropPayload(kComponentPayload);
+  if (!variable && !routine && !dispatcher && !component) return;
   add_x_ = at.x;
   add_y_ = at.y;
   pending_pin_.reset();
+
+  if (component) {
+    AddNode(std::string(graph::kGetComponent), {{std::string(graph::kComponentSetting), std::string(static_cast<const char*>(component->Data), static_cast<size_t>(component->DataSize))}});
+    return;
+  }
 
   if (routine) {
     int id = 0;
@@ -1614,8 +1674,14 @@ void GraphView::DrawNodeDetails() {
       case graph::SettingKind::kChoice:
       case graph::SettingKind::kVariable:
       case graph::SettingKind::kDispatcher:
-      case graph::SettingKind::kProperty: {
+      case graph::SettingKind::kProperty:
+      case graph::SettingKind::kComponent:
+      case graph::SettingKind::kComponentType:
+      case graph::SettingKind::kComponentProperty: {
         std::vector<std::string> choices = setting.choices;
+        if (setting.kind == graph::SettingKind::kComponent) choices = graph::ComponentNamesOf(*node, document_->graph());
+        if (setting.kind == graph::SettingKind::kComponentType) choices = graph::ComponentTypes();
+        if (setting.kind == graph::SettingKind::kComponentProperty) choices = graph::ComponentPropertiesOf(graph::SettingOf(*node, graph::kComponentTypeSetting));
         if (setting.kind == graph::SettingKind::kProperty) {
           // The properties of the class of the avatar it acts on: what's linked into it, or Self.
           choices.clear();

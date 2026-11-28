@@ -25,7 +25,7 @@ json NodeJson(const Node& node) {
 template <typename Typed>
 void WriteType(json& out, const Typed& typed) {
   out["type"] = PinKindName(typed.type);
-  const bool names = typed.type == PinKind::kObject || typed.type == PinKind::kEnum || typed.type == PinKind::kStruct;
+  const bool names = typed.type == PinKind::kObject || typed.type == PinKind::kEnum || typed.type == PinKind::kStruct || typed.type == PinKind::kComponent;
   if (names && !typed.object.empty()) out["object"] = typed.object;
   if (typed.container == PinContainer::kSingle) return;
   out["container"] = PinContainerName(typed.container);
@@ -37,7 +37,7 @@ void WriteType(json& out, const Typed& typed) {
 template <typename Typed>
 void ReadType(const json& in, Typed& typed) {
   ParsePinKind(in.value("type", std::string("float")), typed.type);
-  const bool names = typed.type == PinKind::kObject || typed.type == PinKind::kEnum || typed.type == PinKind::kStruct;
+  const bool names = typed.type == PinKind::kObject || typed.type == PinKind::kEnum || typed.type == PinKind::kStruct || typed.type == PinKind::kComponent;
   typed.object = names ? in.value("object", std::string()) : std::string();
   ParsePinContainer(in.value("container", std::string("single")), typed.container);
   if (typed.container != PinContainer::kMap) return;

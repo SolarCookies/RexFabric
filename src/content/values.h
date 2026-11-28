@@ -95,5 +95,9 @@ std::optional<ValueType> ReadType(const nlohmann::json& entry, std::string* why)
 nlohmann::json ToJson(const PropertyValue& value);
 // A value as files keep it, as a game is given it: none for what no PropertyValue holds (an array, a map, a struct).
 PropertyValue ToPropertyValue(const nlohmann::json& value);
+// A property's value into a game's values (AvatarValues): a single one under its name, and as well each element of a
+// list, each entry of a map and each field of a struct under the name with its index, key or field after a dot
+// ("points.0", "prompts.A", "tint.r"). A struct's fields go on the same way, nested ones too.
+void PutValue(AvatarValues& values, const std::string& name, const ValueType& type, const nlohmann::json& value);
 
 }  // namespace rexfabric::content

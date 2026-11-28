@@ -90,6 +90,9 @@ enum class SettingKind : uint8_t {
   kTable,       // one of the data tables the graph's mod may use (content/tables.h)
   kAvatarClass, // one of the classes the graph's mod may spawn avatars of (content/classes.h)
   kProperty,    // one of the properties of the class of the avatar the node acts on (AvatarClassOf)
+  kComponent,         // one of the components of the class of the avatar the node acts on, by name
+  kComponentType,     // one of the game's component types ("TiP/FxEmitter")
+  kComponentProperty, // one of the properties of the component type the node's Type setting names
 };
 
 struct SettingDesc {
@@ -317,6 +320,21 @@ void EmitClassEvent(Emitter& emit, std::string_view event, const std::vector<std
 // The class of the avatar a node acts on (its Avatar input): the class of what's linked into it, or else, as a
 // blueprint's Target is, the graph's Self. Empty for neither.
 std::string AvatarClassOf(const Node& node, const Graph& graph);
+
+// Components (docs/node_editor.md, Components): Get Component gives one of an avatar's components by its name in the
+// avatar's class, and each component type's properties have a Get and a Set that act on such a component.
+inline constexpr std::string_view kGetComponent = "component.get";
+inline constexpr std::string_view kComponentSetting = "Component";
+inline constexpr std::string_view kComponentTypeSetting = "Type";
+inline constexpr std::string_view kComponentPropertySetting = "Property";
+// The components of a class, its inherited ones first, each tree in order: their names and types.
+std::vector<std::pair<std::string, std::string>> ComponentsOfClass(std::string_view class_path);
+// The names of the components of the class of the avatar a node acts on (a kComponent setting's choices).
+std::vector<std::string> ComponentNamesOf(const Node& node, const Graph& graph);
+// Every component type of the game's (a kComponentType setting's choices).
+std::vector<std::string> ComponentTypes();
+// The properties of a component type (a kComponentProperty setting's choices, for the type its node names).
+std::vector<std::string> ComponentPropertiesOf(std::string_view component_type);
 // The node types events nothing fires are: a Custom Event runs when a timer or a dispatcher runs it.
 inline constexpr std::string_view kCustomEvent = "event.custom";
 

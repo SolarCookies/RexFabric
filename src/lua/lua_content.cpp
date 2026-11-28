@@ -38,6 +38,7 @@
 
 #include "../content/avatars.h"
 #include "../content/classes.h"
+#include "../content/components.h"
 #include "../content/localisation.h"
 #include "../content/tables.h"
 #include "../content/types.h"
@@ -425,6 +426,91 @@ int AvatarSet(lua_State* L) {
   return luaL_error(L, "%s has no property %s", view.path.c_str(), name.c_str());
 }
 
+// A component of an avatar, as Lua holds it: a table of the avatar and the component's name, with get and set.
+constexpr const char* kComponentMeta = "rex.content.Component";
+
+void PushComponent(lua_State* L, int avatar, std::string_view name) {
+  avatar = lua_absindex(L, avatar);
+  lua_createtable(L, 0, 2);
+  lua_pushvalue(L, avatar);
+  lua_setfield(L, -2, "avatar");
+  lua_pushlstring(L, name.data(), name.size());
+  lua_setfield(L, -2, "name");
+  luaL_setmetatable(L, kComponentMeta);
+}
+
+// A component's avatar's id and its name; an error for one whose avatar is gone or that isn't there.
+std::pair<uint32_t, std::string> CheckComponent(lua_State* L, int arg) {
+  bool component = false;
+  if (lua_istable(L, arg) && lua_getmetatable(L, arg)) {
+    luaL_getmetatable(L, kComponentMeta);
+    component = lua_rawequal(L, -1, -2) != 0;
+    lua_pop(L, 2);
+  }
+  if (!component) luaL_typeerror(L, arg, "rex.content.Component");
+  lua_getfield(L, arg, "avatar");
+  const content::AvatarView view = CheckLiveAvatar(L, -1);
+  lua_pop(L, 1);
+  lua_getfield(L, arg, "name");
+  std::string name = luaL_checkstring(L, -1);
+  lua_pop(L, 1);
+  if (content::ComponentTypeOf(view.id, name).empty()) luaL_error(L, "%s has no component %s", view.path.c_str(), name.c_str());
+  return {view.id, std::move(name)};
+}
+
+// The property of a component's type, or an error.
+content::Property CheckComponentProperty(lua_State* L, uint32_t avatar, const std::string& component, const std::string& name) {
+  const std::string type = content::ComponentTypeOf(avatar, component);
+  if (const std::shared_ptr<const content::ComponentType> found = content::FindComponentType(type)) {
+    for (const content::Property& property : found->properties) {
+      if (property.name == name) return property;
+    }
+  }
+  luaL_error(L, "a %s has no property %s", type.c_str(), name.c_str());
+  return {};
+}
+
+// component:get(property)
+int ComponentGet(lua_State* L) {
+  const auto [avatar, component] = CheckComponent(L, 1);
+  const std::string name = luaL_checkstring(L, 2);
+  const content::Property property = CheckComponentProperty(L, avatar, component, name);
+  PushTyped(L, property.type, content::ComponentValue(avatar, component, name).value_or(property.value), std::string(), 0);
+  return 1;
+}
+
+// component:set(property, value)
+int ComponentSet(lua_State* L) {
+  const auto [avatar, component] = CheckComponent(L, 1);
+  const std::string name = luaL_checkstring(L, 2);
+  luaL_checkany(L, 3);
+  const content::Property property = CheckComponentProperty(L, avatar, component, name);
+  std::string why;
+  if (!content::SetComponentValue(avatar, component, name, JsonOf(L, 3, property.type, 0), &why)) return luaL_error(L, "%s: %s", name.c_str(), why.c_str());
+  return 0;
+}
+
+// component.type: its type's path.
+int ComponentIndex(lua_State* L) {
+  const std::string_view key = luaL_checkstring(L, 2);
+  if (key == "get") lua_pushcfunction(L, ComponentGet);
+  else if (key == "set") lua_pushcfunction(L, ComponentSet);
+  else if (key == "type") {
+    const auto [avatar, component] = CheckComponent(L, 1);
+    lua_pushstring(L, content::ComponentTypeOf(avatar, component).c_str());
+  } else return luaL_error(L, "a component has no %s", std::string(key).c_str());
+  return 1;
+}
+
+// avatar:component(name)
+int AvatarComponent(lua_State* L) {
+  const content::AvatarView view = CheckLiveAvatar(L, 1);
+  const std::string name = luaL_checkstring(L, 2);
+  if (content::ComponentTypeOf(view.id, name).empty()) return luaL_error(L, "%s has no component %s", view.path.c_str(), name.c_str());
+  PushComponent(L, 1, name);
+  return 1;
+}
+
 int AvatarIndex(lua_State* L) {
   const auto* avatar = static_cast<AvatarUD*>(luaL_checkudata(L, 1, kAvatarMeta));
   const std::string_view key = luaL_checkstring(L, 2);
@@ -436,7 +522,7 @@ int AvatarIndex(lua_State* L) {
     lua_pushboolean(L, content::FindAvatar(avatar->id).has_value());
     return 1;
   }
-  static constexpr luaL_Reg kMethods[] = {{"remove", AvatarRemove}, {"move", AvatarMove}, {"get", AvatarGet}, {"set", AvatarSet}};
+  static constexpr luaL_Reg kMethods[] = {{"remove", AvatarRemove}, {"move", AvatarMove}, {"get", AvatarGet}, {"set", AvatarSet}, {"component", AvatarComponent}};
   for (const luaL_Reg& method : kMethods) {
     if (key != method.name) continue;
     lua_pushcfunction(L, method.func);
@@ -833,6 +919,11 @@ void OpenContent(lua_State* L) {
   lua_setfield(L, -2, "__eq");
   lua_pushcfunction(L, AvatarToString);
   lua_setfield(L, -2, "__tostring");
+  lua_pop(L, 1);
+  // A component's fields are rawset in its table, so __index only ever sees the methods and type.
+  luaL_newmetatable(L, kComponentMeta);
+  lua_pushcfunction(L, ComponentIndex);
+  lua_setfield(L, -2, "__index");
   lua_pop(L, 1);
   luaL_newlib(L, kContentFuncs);
   lua_setfield(L, -2, "content");

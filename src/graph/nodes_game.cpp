@@ -98,6 +98,7 @@ struct NamedArgs {
   std::vector<std::pair<std::string, std::string>> args;
   std::vector<ChoiceSource> choices;  // per argument
   std::vector<bool> optional;  // per argument: a typed one ending in '?' may be left unlinked
+  std::vector<std::string> enums;  // per argument: the game enum it's a value of ("tip.Weather"), or empty
   std::string result;
 };
 
@@ -137,6 +138,7 @@ const NamedArgs* NamedArgsOf(const NamespaceDef& space, const std::string& name)
     named.args.emplace_back(entry.substr(0, colon), type.empty() ? std::string() : typed(type));
     ChoiceSource& choices = named.choices.emplace_back();
     const std::string full = space.name + "." + type;
+    named.enums.push_back(!type.empty() && FindEnum(full) ? full : std::string());
     const auto named_as = [&full](const auto& list) { return list.first == full; };
     const auto listed = std::find_if(space.choices.begin(), space.choices.end(), named_as);
     const auto live = std::find_if(space.live_choices.begin(), space.live_choices.end(), named_as);
@@ -162,8 +164,8 @@ std::string ArgName(const NamedArgs* named, size_t index) {
 // The game type argument `index` carries, or empty.
 std::string ArgType(const NamedArgs* named, size_t index) { return named && index < named->args.size() ? named->args[index].second : std::string(); }
 
-// Argument `index`'s pin: an object of its game type when it has one, otherwise `plain`, picked from its enum's values
-// when it has one.
+// Argument `index`'s pin: an object of its game type when it has one; a value of its game enum where `plain` is any
+// value (an event's, which fires the enum's number); otherwise `plain`, picked from its enum's values when it has one.
 Pin ArgPin(const NamedArgs* named, size_t index, const PinType& plain) {
   const std::string type = ArgType(named, index);
   if (!type.empty()) {
@@ -171,6 +173,7 @@ Pin ArgPin(const NamedArgs* named, size_t index, const PinType& plain) {
     pin.required = !ArgOptional(named, index);
     return pin;
   }
+  if (plain.kind == PinKind::kAny && named && index < named->enums.size() && !named->enums[index].empty()) return ValuePin(ArgName(named, index), {PinKind::kEnum, named->enums[index]});
   Pin pin = ValuePin(ArgName(named, index), plain);
   if (named && index < named->choices.size() && !named->choices[index].empty() && (plain.kind == PinKind::kInt || plain.kind == PinKind::kString)) {
     pin.choices = &named->choices[index];

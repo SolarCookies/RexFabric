@@ -385,6 +385,7 @@ bool DeclareClass(ClassDecl decl) {
   pending.added.type = std::move(decl.type);
   pending.added.test = std::move(decl.test);
   pending.added.events = std::move(decl.events);
+  pending.added.rings = std::move(decl.rings);
   for (const PropertyDecl& property : decl.properties) {
     nlohmann::ordered_json entry{{"name", property.name}};
     WriteType(property.type, entry);
@@ -558,6 +559,27 @@ std::vector<ClassEventDecl> ClassEventsOf(std::string_view path) {
     }
   }
   return events;
+}
+
+std::vector<ViewportRing> RingsOf(std::string_view class_path, const AvatarValues& values) {
+  std::vector<std::function<std::vector<ViewportRing>(const AvatarValues&)>> sources;
+  {
+    Registry& registry = Get();
+    std::shared_lock lock(registry.mutex);
+    for (const Class* each : registry.Chain(class_path)) {
+      if (each->rings) sources.push_back(each->rings);
+    }
+  }
+  // Outside the lock: the game's functions may ask about classes.
+  std::vector<ViewportRing> rings;
+  for (const auto& source : sources) {
+    try {
+      for (ViewportRing& ring : source(values)) rings.push_back(std::move(ring));
+    } catch (const std::exception& error) {
+      RF_WARN("content: the rings of {}: {}", class_path, error.what());
+    }
+  }
+  return rings;
 }
 
 std::optional<DeclaredClassEvent> FindClassEvent(std::string_view event) {

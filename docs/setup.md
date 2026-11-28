@@ -12,6 +12,30 @@ rexfabric_attach(my_game)               # or with any of WITH_GUIDE, WITH_TEXTUR
 
 With RexGlass attached to the same target, before or after RexFabric, the Mods and Browse Mods windows and the node editor are glass once the game installs RexGlass. Nothing else is needed; without RexGlass they're plain ImGui windows. With the Guide, the menu is RexLiveless's, which is glass with RexGlass too.
 
+### Looks
+
+RexFabric's windows come in three looks (`include/rexfabric/look.h`), which the game picks once as it sets up its UI:
+
+| Look | How to have it | What it is |
+|---|---|---|
+| Glass | Install RexGlass (`rexglass::Install`) | Frosted panels over the game, pill buttons lit by what they do, glass nodes over a drifting aurora |
+| Unreal | `rexfabric::ApplyUnrealLook(GetUI())` instead | Unreal Engine 5's editor: dark grey panels (#242424), darker inputs (#0F0F0F), grey buttons, square windows with controls rounded 4 pixels, its selection blue (#0070E0) for what's selected, solid colored buttons for creating and deleting, and a Blueprint graph (a flat #262626 canvas with darker grid lines, near black nodes with a header in their color fading to the right, an orange edge on a selected node) |
+| Custom | Set the UI system's style (`GetUI().GetStyle()`) to your own colors, then `rexfabric::ApplyCustomLook({.graph = ..., .viewport = ...})` | The game's own look: its colors everywhere, its node graphs as a `GraphLook` describes them and its asset viewports as a `ViewportLook` does |
+| Plain | Neither | The UI system's own theme, untouched |
+
+Unreal sets the UI system's style (`rex::ui::Style`, its palette and metrics, which the system keeps applied), so the game's own ImGui windows and the SDK's overlays (settings, console, achievements) take it too, not only RexFabric's. It also sets the few ImGui colors that style leaves alone: the selected tab's top line and the drag and drop target. The font stays the game's; Unreal's own is Roboto. `rexfabric::CurrentLook()` says which look is in use, for a game drawing windows of its own to match.
+
+A `GraphLook` says how a node graph is drawn outside glass: the backdrop behind an editor with a graph, the graph's canvas and its grid, each node's body, edge and
+rounding, its header (the node's color times `header_brightness`, darkening to `header_fade` toward its right, or flat
+when that's clear), the edge's colors under the pointer, when selected and for a problem, the exec pins and wires, and
+the selection rectangle. Unreal's Blueprint graph is one: `GraphLook`'s defaults. In Unreal and Custom looks the
+panes beside a graph are filled with the window's color, so the canvas doesn't show through them, and colored buttons
+are solid fills of their color. A clear backdrop draws none, so a game that frames its windows itself keeps its own
+background behind the graph. A `ViewportLook` says how an asset's 3D viewport is drawn: a background from top to
+bottom, the ground's grid with its two axis lines, the components' markers (inherited, own, selected, and their
+outline) and the message saying why there's nothing to see; every look but a custom one keeps the
+dark stage, `ViewportLook`'s defaults. ReTiP's TiP look is a Custom one (its `src/tip_look.cpp`).
+
 Add a template folder to the manifest, which RexFabric fills with the codegen templates its hooks need:
 
 ```toml

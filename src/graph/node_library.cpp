@@ -130,6 +130,12 @@ Pin ValuePin(std::string_view name, const PinType& type) {
   if (type.container == PinContainer::kSingle && type.kind == PinKind::kObject) return ObjectPin(name, type.object);
   Pin pin = DataPin(name, type.kind);
   pin.type = type;
+  // A component can only come from a link.
+  if (type.kind == PinKind::kComponent) {
+    pin.initial = nullptr;
+    pin.required = true;
+    return pin;
+  }
   // An array, a map or a struct left unlinked is an empty one; an enum is picked from its values.
   if (type.container != PinContainer::kSingle || type.kind == PinKind::kStruct) {
     pin.initial = nullptr;
@@ -145,7 +151,7 @@ Pin ValuePin(std::string_view name, const PinType& type) {
 namespace {
 
 // What a variable's or a param's type names, for a kind that names something.
-std::string Named(PinKind kind, const std::string& object) { return kind == PinKind::kObject || kind == PinKind::kEnum || kind == PinKind::kStruct ? object : std::string(); }
+std::string Named(PinKind kind, const std::string& object) { return kind == PinKind::kObject || kind == PinKind::kEnum || kind == PinKind::kStruct || kind == PinKind::kComponent ? object : std::string(); }
 
 }  // namespace
 
@@ -606,6 +612,7 @@ std::string SingleTypeName(PinKind kind, const std::string& object) {
     case PinKind::kAny: return "Any";
     case PinKind::kEnum: return object.empty() ? "Enum" : object;
     case PinKind::kStruct: return object.empty() ? "Struct" : object;
+    case PinKind::kComponent: return object.empty() ? "Component" : object + " Component";
   }
   return "Any";
 }
@@ -658,6 +665,7 @@ bool FitsSingle(PinKind from, const std::string& from_object, PinKind to, const 
     case PinKind::kObject: return from == PinKind::kObject && (to_object.empty() || from_object.empty() || content::TypeIsA(from_object, to_object));
     case PinKind::kEnum:
     case PinKind::kStruct: return from == to && SameName(from_object, to_object);
+    case PinKind::kComponent: return from == to && (to_object.empty() || from_object.empty() || SameName(from_object, to_object));
     default: return from == to;
   }
 }

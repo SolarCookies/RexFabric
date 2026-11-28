@@ -150,7 +150,7 @@ bool DeclareComponent(ComponentDecl decl) {
     RF_ERROR("content: the game's component {}: {}", decl.path, why);
     return false;
   }
-  auto type = std::make_shared<ComponentType>(ComponentType{.path = std::move(decl.path), .help = std::move(decl.help), .transform = decl.transform, .attach = std::move(decl.attach), .tick = std::move(decl.tick), .detach = std::move(decl.detach)});
+  auto type = std::make_shared<ComponentType>(ComponentType{.path = std::move(decl.path), .help = std::move(decl.help), .transform = decl.transform, .attach = std::move(decl.attach), .tick = std::move(decl.tick), .detach = std::move(decl.detach), .apply = std::move(decl.apply)});
   for (PropertyDecl& property : decl.properties) type->properties.push_back({.name = std::move(property.name), .type = std::move(property.type), .value = ToJson(property.value), .help = std::move(property.help)});
   const auto anything = [](std::string_view, std::string*) { return true; };
   if (!CheckDeclared(type->properties, LoadedTypes(), anything, &why)) {
@@ -281,11 +281,11 @@ bool CheckComponents(std::vector<Component>& components, std::vector<std::string
   return std::all_of(components.begin(), components.end(), [&](Component& component) { return CheckOne(component, taken, why); });
 }
 
-std::vector<std::pair<std::string, nlohmann::json>> ComponentValues(const ComponentType& type, const Component& component) {
-  std::vector<std::pair<std::string, nlohmann::json>> values;
+AvatarValues ComponentValues(const ComponentType& type, const Component& component) {
+  AvatarValues values;
   for (const Property& property : type.properties) {
     const auto set = component.properties.find(property.name);
-    values.emplace_back(property.name, set != component.properties.end() ? *set : property.value);
+    PutValue(values, property.name, property.type, set != component.properties.end() ? *set : property.value);
   }
   return values;
 }

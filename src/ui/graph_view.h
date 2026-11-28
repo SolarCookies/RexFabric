@@ -106,6 +106,7 @@ class GraphView {
   void DrawRoutines(graph::RoutineKind kind);
   void DrawVariables();
   void DrawDispatchers();
+  void DrawComponents();
 
   // Middle
   // Fits the graph shown to the view, zoomed out when it's big but never in past its size.

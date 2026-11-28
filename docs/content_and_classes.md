@@ -310,6 +310,19 @@ A map's key can be a type whose values compare exactly: `bool`, `int`, `string`,
 or a class. Floats, vectors, structs and the like can't be keys. Arrays and maps of structs work, so a property can be
 a list of `RockSettings` or a map from a species tag to a `SpeciesTweak`.
 
+A game reads a property's values as `AvatarValues` (`rexfabric/content.h`): a backing's, a component's and a map edit
+kind's, a class viewport's. A single value is under the property's name. A container or a struct has nothing under its
+name, and its parts are each under the name with a dot and the part (`PutValue`, `src/content/values.cpp`):
+
+| Value | Under |
+|---|---|
+| A list's elements | their index from 0: `points.0`, `points.1` |
+| A map's entries | their key: `prompts.A`; a key that isn't a string by its JSON (`counts.3`, `flags.true`) |
+| A struct's fields | their name: `tint.r`, a struct's own struct fields the same way again (`spot.at.x`) |
+
+So a game reads one entry of a map of an enum to text, Trouble in Paradise's `interact_buttons`, as
+`values["interact_buttons.A"]`, and a button with no entry isn't there.
+
 ### Structs and enums
 
 A mod can make its own structs and enums in the browser, as assets of their own kind:
@@ -966,14 +979,15 @@ the world.
 | Part | What it does |
 |---|---|
 | Backings | Declared by the game for one of its classes (`DeclareBacking`): how to make one where it's asked for, as the avatar's values (`AvatarValues`) say, where it is now (false once its world is gone), how to move and remove it, the game's object it is, if any, and how to show values set on the avatar later (`apply`). A mod class whose nearest game class has backings is an avatar class: it names one with `backing`, or keeps its nearest mod ancestor's, or gets the first the game declared for its game class |
-| Component types | Declared by the game (`DeclareComponent`): a path, properties as a struct's fields are declared, whether it has a transform, and attach, tick and detach functions given a `ComponentContext` (the avatar, the component's name, where it is in the world, its values, the seconds since the last tick and a state of its own) |
+| Component types | Declared by the game (`DeclareComponent`): a path, properties as a struct's fields are declared, whether it has a transform, and attach, tick and detach functions given a `ComponentContext` (the avatar, the component's name, where it is in the world, its values, the seconds since the last tick and a state of its own), and an `apply` that shows a value set while it's there (below) |
+| Set while there | A component's values can be set on one avatar while it's spawned (`SetComponentValue`, `src/content/avatars.h`, on the thread the avatars tick on), fitted to the property's type, and read back (`ComponentValue`). Its type's `apply` is called with the new values and its state kept; a type without one is detached and attached again with them, its state started over, so every component can be changed, and one with an `apply` of its own changes more smoothly (Trouble in Paradise's `TiP/FxEmitter` stops or starts its effect for `active`). Lua's `avatar:component(name)` and the graphs' Get Component reach it |
 | A class's components | A tree in its file, each with a name unique along its ancestors, a type, a transform relative to the component above it (or the avatar) and the values it sets; a subclass has its ancestors' components and adds its own. Checked as the class loads: a name taken twice, an unknown type, a value that doesn't fit, or components on a class nothing gives a backing, and the class is left out |
 | Spawning | `SpawnAvatar` makes the backing, then attaches every component in tree order, the ancestors' first. The avatar keeps its class as it was then; its property values start as the class's and can be set on it alone |
 | Ticking | Each frame, before the frame event: an avatar whose backing is gone is detached and forgotten, and every component of the rest ticks where the avatar and the components above it put it. A component function that throws is logged, and a tick that throws isn't called again |
 | Removing | Detaches the components in reverse order and removes the backing. A reload of the mods' scripts removes every avatar but the saved ones, disposing of them on the next tick |
 | Saving | An avatar spawned saved (`SetAvatarSaved`) is kept in its world's save and spawned again when the world loads (Saved with the world) |
-| Lua | `rex.content.spawn`, `remove`, `is_avatar` and `avatars`, and the avatar handle (Lua) |
-| Graphs | The Avatars nodes: Spawn (one per avatar class the mod may use, its Avatar output typed by the class, with a Saved input), Remove Avatar, Move Avatar, Avatar Location, Is Avatar Valid, and Get Value and Set Value of a property of the avatar's class |
+| Lua | `rex.content.spawn`, `remove`, `is_avatar` and `avatars`, the avatar handle, and its components (`avatar:component(name)`, Lua) |
+| Graphs | The Avatars nodes: Spawn (one per avatar class the mod may use, its Avatar output typed by the class, with a Saved input), Remove Avatar, Move Avatar, Avatar Location, Is Avatar Valid, and Get Value and Set Value of a property of the avatar's class. The Components nodes: Get Component, and a Get and a Set of each component type's properties (docs/node_editor.md, Components) |
 | Class editor | An Avatar section on an avatar class: the backing, picked from the game's for its game class or kept as its parent's; the inherited components listed; and its own as a tree, each with its name, type, position, rotation and scale, its type's properties with a reset to the default, up, down, remove and Add Child. With the node editor, laid out as a blueprint with the class's own graph (Class graphs) |
 | Events | Each avatar fires RexFabric's avatar events, spawned, tick and removed, which its class graph runs (Class graphs) |
 
@@ -1043,6 +1057,7 @@ rexfabric::content::SetViewportRenderer({.show = ShowViewport, .close = CloseVie
 | `ViewportView` | What's asked: the class, its game class, its backing (its own or inherited), every property's value as the editor has it, every component as a `ViewportPart` (its name, type, place in the avatar's space and values, inherited or its own), the camera (yaw and pitch round the avatar, in degrees, and a zoom on the game's framing), the viewport's size, whether its time runs (Play and Pause), whether it loops (an asset viewport's Loop; always on for a class's), a count that goes up with each Replay, whether a gizmo is held, when the game should keep its framing still, and for a game asset type's viewport the asset's path (Asset viewports) |
 | `ViewportImage` | What was drawn: the UI's texture of it (an `ImTextureID`) and the part of it filled, the view and projection it was drawn with (row vectors, as ImGuizmo takes them; the view only turning and moving, any scale in the projection), whether it's orthographic, a message to show over it (why there's nothing to see, or what a component couldn't show), and how long it's played since it last started, for an asset viewport's time readout. The image is drawn over the viewport's grid, so what the game leaves clear shows the grid |
 | `show` | From the UI thread, every frame a viewport is seen, giving at once what was drawn last: the game draws on its own time, on its own thread |
+| Rings | A game class can draw rings on the ground round its avatars' feet in a class's viewport (`ClassDecl::rings`): from the values as the editor has them, each a radius, a colour and a label, for how far something of it reaches. A class has its ancestors' (`RingsOf`). RexFabric draws them as wireframes over the game's image, each labelled where it crosses the avatar's +x. Trouble in Paradise's `TiP/Avatar` shows an interactable avatar's interact radius and cursor size |
 | `close` | The viewport's editor closed: what the game made for it can go |
 | `capture` | Optional: one picture of a view on a stage of its own, for the content browser's thumbnails, handed back a few frames later (The content browser, Making a picture) |
 
@@ -1440,8 +1455,17 @@ doesn't depend on is an error naming the missing dependency.
 | `rex.content.own(avatar, key, make)` | The avatar's own table under `key`, made by `make()` (or empty) the first time, kept while the avatar is there and dropped once it's gone |
 
 An avatar has `id`, `class`, `valid`, `x`, `y`, `z` and `yaw` (setting one of the last four moves it), `object` (its
-backing's game object, nil for a place), `saved` (set it to keep the avatar in its world's save or not), and `:move(x, y, z, yaw)`, `:get(property)`, `:set(property, value)` and
-`:remove()`. Using one that's gone is an error, so ask `valid` first.
+backing's game object, nil for a place), `saved` (set it to keep the avatar in its world's save or not), and `:move(x, y, z, yaw)`, `:get(property)`, `:set(property, value)`,
+`:component(name)` and `:remove()`. Using one that's gone is an error, so ask `valid` first.
+
+`avatar:component(name)` is one of its components by its name in its class (an error for one it hasn't): a table of
+`avatar` and `name`, with `type` (its component type) and `:get(property)` and `:set(property, value)`, which set it on
+that avatar alone and show it at once (Components, set while there).
+
+```lua
+local flame = lamp:component("GreenFlame")
+flame:set("active", false)
+```
 
 Every text these give is in the language the game shows, when the mod has a translation of it (Localisation).
 

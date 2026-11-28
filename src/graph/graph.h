@@ -30,6 +30,7 @@ enum class PinKind : uint8_t {
   kAny,        // whatever Lua value comes in
   kEnum,       // a value of an enum: a mod's by its name, a game's by its number
   kStruct,     // a value of a struct: a table of its fields
+  kComponent,  // one component of an avatar (Lua's avatar:component), naming the component type it is
 };
 
 const char* PinKindName(PinKind kind);

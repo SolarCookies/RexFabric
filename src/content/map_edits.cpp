@@ -152,7 +152,7 @@ void ApplyKind(const Loaded& from, const MapEditEntry& edit, std::string_view wo
     for (const auto& [name, value] : edit.values.items()) {
       if (Same(name, property.name)) set = &value;
     }
-    values[property.name] = ToPropertyValue(set ? *set : property.value);
+    PutValue(values, property.name, property.type, set ? *set : property.value);
   }
   try {
     if (const uint64_t handle = kind->apply(world, edit.transform, values); handle != 0) made.push_back({.kind = kind, .handle = handle, .path = from.path, .entry = edit});

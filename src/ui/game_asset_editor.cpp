@@ -240,12 +240,17 @@ class GameAssetEditor final : public DocumentEditor<AssetDocument> {
     return true;
   }
 
-  // The type's 2D preview of the asset as it is now (AssetTypeDecl::preview): its layers in a square `size` wide.
+  // The type's 2D preview of the asset as it is now (AssetTypeDecl::preview): its layers in a square `size` wide, on the
+  // look's viewport background, as a 3D asset is shown.
   void DrawPreview(float size) {
     const ImVec2 at = ImGui::GetCursorScreenPos();
+    const ImVec2 end(at.x + size, at.y + size);
     ImGui::Dummy(ImVec2(size, size));
     ImDrawList* draw = ImGui::GetWindowDrawList();
-    draw->AddRectFilled(at, ImVec2(at.x + size, at.y + size), ImGui::GetColorU32(ImGuiCol_FrameBg), ImGui::GetStyle().FrameRounding);
+    const ViewportLook& look = CurrentViewportLook();
+    const ImU32 top = ImGui::ColorConvertFloat4ToU32(look.background_top);
+    const ImU32 bottom = ImGui::ColorConvertFloat4ToU32(look.background_bottom);
+    draw->AddRectFilledMultiColor(at, end, top, top, bottom, bottom);
     DrawPreviewLayers(draw, host_.model(), type_->preview(content::FittedValues(host_.Types(), *type_, document_.asset).dump()), at, size);
   }
 

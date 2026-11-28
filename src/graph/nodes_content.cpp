@@ -15,6 +15,7 @@
 
 #include "../content/assets.h"
 #include "../content/classes.h"
+#include "../content/components.h"
 #include "../content/tables.h"
 #include "../content/types.h"
 #include "lua_compiler.h"
@@ -458,6 +459,97 @@ void AddAvatars(Library& library) {
 
 namespace {
 
+constexpr std::string_view kComponentPin = "Component";
+
+// The type of the component a Get Component picks, of the class of the avatar it acts on; empty when that class has no
+// such.
+std::string PickedComponentType(const Node& node, const Graph& graph) {
+  const std::string name = SettingOf(node, kComponentSetting);
+  for (const auto& [component, type] : ComponentsOfClass(AvatarClassOf(node, graph))) {
+    if (component == name) return type;
+  }
+  return {};
+}
+
+// The property a component node picks of its type, or none.
+std::optional<content::Property> PickedComponentProperty(const Node& node) {
+  const std::shared_ptr<const content::ComponentType> type = content::FindComponentType(SettingOf(node, kComponentTypeSetting));
+  if (!type) return std::nullopt;
+  const std::string name = SettingOf(node, kComponentPropertySetting);
+  for (const content::Property& property : type->properties) {
+    if (property.name == name) return property;
+  }
+  return std::nullopt;
+}
+
+// The name of the property a component node picks, or an error when its type has no such.
+std::string ComponentPropertyName(Emitter& emit) {
+  const std::string name = emit.Setting(kComponentPropertySetting);
+  if (!PickedComponentProperty(emit.node())) emit.Error(name.empty() ? "Pick a property" : "A " + emit.Setting(kComponentTypeSetting) + " has no property " + name);
+  return name;
+}
+
+// A component's pin: one of `type`'s, any component's for none.
+Pin ComponentPin(std::string_view name, std::string_view type) { return ValuePin(name, {PinKind::kComponent, std::string(type)}); }
+
+// What a component node's title calls its property: "Set active".
+std::string ComponentTitle(const Node& node, std::string_view verb) {
+  const std::string property = SettingOf(node, kComponentPropertySetting);
+  return property.empty() ? std::string(verb) + " Component Value" : std::string(verb) + " " + property;
+}
+
+// An avatar's components: a reference to one by its name, and a Get and a Set of each component type's properties
+// acting on such a reference. The add menu offers a Get Component of each of Self's components, and a Get and a Set of
+// each property of every component type, so a dragged component's pin finds its own type's.
+void AddComponents(Library& library) {
+  const std::string category = "Components";
+  const SettingDesc component_setting{.name = std::string(kComponentSetting), .kind = SettingKind::kComponent, .tooltip = "The component, of the class of the avatar it acts on"};
+  const SettingDesc type_setting{.name = std::string(kComponentTypeSetting), .kind = SettingKind::kComponentType, .tooltip = "The type of component it acts on"};
+  const SettingDesc property_setting{.name = std::string(kComponentPropertySetting), .kind = SettingKind::kComponentProperty, .tooltip = "The property, of the component's type"};
+
+  library.Add({.id = std::string(kGetComponent), .title = "Get Component", .category = category,
+      .description = "One of an avatar's components, by its name in the avatar's class: what that component type's Get and Set nodes act on. In a class graph, Avatar left unlinked is Self.",
+      .keywords = "component reference ref get child part",
+      .role = NodeRole::kPure, .settings = {component_setting},
+      .shape = [](const Node& node, const Graph& graph, NodePins& pins) {
+        pins.inputs.push_back(AvatarPin(graph));
+        pins.outputs.push_back(ComponentPin(kComponentPin, PickedComponentType(node, graph)));
+      },
+      .title_of = [](const Node& node) { return SettingOf(node, kComponentSetting).empty() ? std::string("Get Component") : SettingOf(node, kComponentSetting); },
+      .expression = [](Emitter& emit, std::string_view) {
+        const std::string name = emit.Setting(kComponentSetting);
+        if (PickedComponentType(emit.node(), emit.graph()).empty()) {
+          const std::string of = AvatarClassOf(emit.node(), emit.graph());
+          emit.Error(name.empty() ? "Pick a component" : (of.empty() ? std::string("The avatar's class") : of) + " has no component " + name);
+        }
+        return "(" + AvatarInput(emit) + "):component(" + LuaQuote(name) + ")";
+      }});
+
+  library.Add({.id = "component.get_value", .title = "Get Component Value", .category = category,
+      .description = "One of a component's property values on its avatar: set on it, or else its class's.",
+      .keywords = "component property value get read",
+      .role = NodeRole::kPure, .settings = {type_setting, property_setting},
+      .shape = [](const Node& node, const Graph&, NodePins& pins) {
+        pins.inputs.push_back(ComponentPin(kComponentPin, SettingOf(node, kComponentTypeSetting)));
+        const std::optional<content::Property> property = PickedComponentProperty(node);
+        pins.outputs.push_back(ValuePin("Value", property ? PinTypeOf(property->type) : PinType{PinKind::kAny}));
+      },
+      .title_of = [](const Node& node) { return ComponentTitle(node, "Get"); },
+      .expression = [](Emitter& emit, std::string_view) { return "(" + emit.Input(kComponentPin) + "):get(" + LuaQuote(ComponentPropertyName(emit)) + ")"; }});
+
+  library.Add({.id = "component.set_value", .title = "Set Component Value", .category = category,
+      .description = "Sets one of a component's property values on its avatar alone, and the component shows it at once: an emitter's active turns its effect off or on.",
+      .keywords = "component property value set write turn off on enable disable",
+      .pins = {{ExecPin()}, {ExecPin(kExecOut)}}, .settings = {type_setting, property_setting},
+      .shape = [](const Node& node, const Graph&, NodePins& pins) {
+        pins.inputs.push_back(ComponentPin(kComponentPin, SettingOf(node, kComponentTypeSetting)));
+        const std::optional<content::Property> property = PickedComponentProperty(node);
+        pins.inputs.push_back(property ? FieldPin(*property, "Value") : DataPin("Value", PinKind::kAny));
+      },
+      .title_of = [](const Node& node) { return ComponentTitle(node, "Set"); },
+      .emit = [](Emitter& emit) { emit.Line("(" + emit.Input(kComponentPin) + "):set(" + LuaQuote(ComponentPropertyName(emit)) + ", " + emit.Input("Value") + ")"); }});
+}
+
 // A class graph's own nodes: RexFabric's events of avatars (the game's are nodes_game.cpp's), Self and Call Parent.
 void AddClassGraphs(Library& library) {
   const std::string category = "Avatars";
@@ -520,6 +612,34 @@ void AddClassGraphs(Library& library) {
 
 }  // namespace
 
+std::vector<std::pair<std::string, std::string>> ComponentsOfClass(std::string_view class_path) {
+  std::vector<std::pair<std::string, std::string>> found;
+  const std::function<void(const std::vector<content::Component>&)> walk = [&](const std::vector<content::Component>& components) {
+    for (const content::Component& component : components) {
+      found.emplace_back(component.name, component.type);
+      walk(component.children);
+    }
+  };
+  if (!class_path.empty()) walk(content::ComponentsOf(class_path));
+  return found;
+}
+
+std::vector<std::string> ComponentNamesOf(const Node& node, const Graph& graph) {
+  std::vector<std::string> names;
+  for (const auto& [name, type] : ComponentsOfClass(AvatarClassOf(node, graph))) names.push_back(name);
+  return names;
+}
+
+std::vector<std::string> ComponentTypes() { return content::ComponentTypePaths(); }
+
+std::vector<std::string> ComponentPropertiesOf(std::string_view component_type) {
+  std::vector<std::string> names;
+  if (const std::shared_ptr<const content::ComponentType> type = content::FindComponentType(component_type)) {
+    for (const content::Property& property : type->properties) names.push_back(property.name);
+  }
+  return names;
+}
+
 std::string AvatarClassOf(const Node& node, const Graph& graph) {
   const std::optional<PinType> linked = LinkedType(node, graph, kAvatarPin);
   if (!linked) return graph.self_class();
@@ -555,6 +675,7 @@ void AddContentNodes(Library& library) {
   AddTables(library);
   AddMaps(library);
   AddAvatars(library);
+  AddComponents(library);
   AddClassGraphs(library);
 }
 

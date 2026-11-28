@@ -31,8 +31,10 @@ struct Class {
   // A mod's avatar class's: the backing it names, empty to keep its parent's, and the components it adds.
   std::string backing;
   std::vector<Component> components;
-  // A game class's: the game events its avatars' class graphs can start with (ClassDecl::events).
+  // A game class's: the game events its avatars' class graphs can start with (ClassDecl::events), and the rings its
+  // avatars show in the viewport (ClassDecl::rings).
   std::vector<ClassEventDecl> events;
+  std::function<std::vector<ViewportRing>(const AvatarValues&)> rings;
 };
 
 // Loads every enum, struct, table and class asset of these mods (the ones that can load, in load order), after

@@ -304,4 +304,34 @@ PropertyValue ToPropertyValue(const nlohmann::json& value) {
   return std::monostate{};
 }
 
+namespace {
+
+// One value under its name, and a struct's fields under the name with each field after a dot.
+void PutSingle(AvatarValues& values, const std::string& name, const nlohmann::json& value, int depth) {
+  values[name] = ToPropertyValue(value);
+  if (!value.is_object() || depth >= kMaxDepth) return;
+  for (const auto& [field, held] : value.items()) PutSingle(values, name + "." + field, held, depth + 1);
+}
+
+}  // namespace
+
+void PutValue(AvatarValues& values, const std::string& name, const ValueType& type, const nlohmann::json& value) {
+  values[name] = ToPropertyValue(value);
+  if (type.container == Container::kSingle) {
+    PutSingle(values, name, value, 0);
+    return;
+  }
+  if (!value.is_array()) return;
+  for (size_t i = 0; i < value.size(); ++i) {
+    const nlohmann::json& element = value[i];
+    if (type.container == Container::kArray) {
+      PutSingle(values, name + "." + std::to_string(i), element, 1);
+    } else if (element.is_array() && element.size() == 2) {
+      // A map's key that isn't a string goes by its JSON, as a material's map has it.
+      const std::string key = element[0].is_string() ? element[0].get<std::string>() : element[0].dump();
+      PutSingle(values, name + "." + key, element[1], 1);
+    }
+  }
+}
+
 }  // namespace rexfabric::content

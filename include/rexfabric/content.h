@@ -81,6 +81,21 @@ struct ClassEventDecl {
   std::string title;  // its node's title on a class graph ("On Interact"); the event's own when empty
 };
 
+// An avatar's property values, as its backing and components see them: every property of its class, by name, as the
+// avatar has it. A value no PropertyValue holds (an array, a map, a struct) is none under its name, and its parts are
+// each under the name with a dot and the part: a list's elements by index ("points.0"), a map's entries by key
+// ("prompts.A", a key that isn't a string by its JSON), a struct's fields by name ("tint.r"), a struct's own fields the
+// same way again. An enum's value is its value's name.
+using AvatarValues = std::map<std::string, PropertyValue>;
+
+// A ring the Avatar editor's viewport draws on the ground round the avatar (ClassDecl::rings): its radius in the
+// avatar's units, its colour (RGBA, 0 to 1) and what it's labelled with.
+struct ViewportRing {
+  double radius = 0.0;
+  std::array<float, 4> colour{1.0f, 1.0f, 1.0f, 1.0f};
+  std::string label;
+};
+
 struct ClassDecl {
   // Under a path of the game's own ("TiP/Pinata").
   std::string path;
@@ -96,7 +111,13 @@ struct ClassDecl {
   // Game events its avatars' class graphs can start with, beside RexFabric's own (spawned, ticked, removed); a class
   // has its ancestors' too. Each is declared with Namespace::Event, its Args naming the avatar first.
   std::vector<ClassEventDecl> events;
+  // Rings on the ground round an avatar of the class in the Avatar editor's viewport, from its values as the editor has
+  // them: how far something of it reaches (a radius, a range). A class has its ancestors' too.
+  std::function<std::vector<ViewportRing>(const AvatarValues& values)> rings;
 };
+
+// The rings of a class's avatars with these values: its own game classes' and its ancestors', the nearest first.
+std::vector<ViewportRing> RingsOf(std::string_view class_path, const AvatarValues& values);
 
 // Declares one of the game's classes. Before rexfabric::Start, after the types it names; false (logged) for a bad
 // name, a taken path, an unknown parent or an unknown type.
@@ -244,9 +265,6 @@ std::array<float, 16> MatrixOf(const Transform& transform);
 // A matrix of MatrixOf's layout as a transform, its axes' lengths as the scale.
 Transform TransformOf(const std::array<float, 16>& matrix);
 
-// An avatar's property values, as its backing and components see them: every property of its class, by name, as the
-// avatar has it. A value no PropertyValue holds (an array, a map, a struct) is none; an enum's is its value's name.
-using AvatarValues = std::map<std::string, PropertyValue>;
 
 // What the game makes in the world for an avatar of a mod's class (docs/content_and_classes.md, Avatars): a backing
 // is offered to the mod classes whose nearest game class is `for_class`, the first one declared for a class being the
@@ -311,6 +329,10 @@ struct ComponentDecl {
   std::function<void(ComponentContext& context)> attach;
   std::function<void(ComponentContext& context)> tick;
   std::function<void(ComponentContext& context)> detach;
+  // Shows a value set on one avatar's component while it's there (a graph's Set node, Lua's component:set), its
+  // context's properties the new ones and its state kept. Unset: the component is detached and attached again with
+  // them, so any component can be changed, as one of its own does it more smoothly.
+  std::function<void(ComponentContext& context)> apply;
 };
 
 // Declares one of the game's components. Before rexfabric::Start; false (logged) for a bad path, a taken one, or a

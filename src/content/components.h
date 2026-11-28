@@ -44,6 +44,7 @@ struct ComponentType {
   std::function<void(ComponentContext&)> attach;
   std::function<void(ComponentContext&)> tick;
   std::function<void(ComponentContext&)> detach;
+  std::function<void(ComponentContext&)> apply;
 };
 
 std::shared_ptr<const ComponentType> FindComponentType(std::string_view path);
@@ -62,8 +63,8 @@ nlohmann::ordered_json WriteComponents(const std::vector<Component>& components)
 // its ancestors' components, which this adds to), and each value fitting its property. The values come back fitted.
 bool CheckComponents(std::vector<Component>& components, std::vector<std::string>& taken, std::string* why);
 
-// The value of each of a component's properties: the class's, or the type's default.
-std::vector<std::pair<std::string, nlohmann::json>> ComponentValues(const ComponentType& type, const Component& component);
+// The value of each of a component's properties, the class's or the type's default, as the type's functions see them.
+AvatarValues ComponentValues(const ComponentType& type, const Component& component);
 
 // A transform as files keep it: an object of "position", "rotation" and "scale", each three numbers and each left out
 // when it's the default. Read into `out` (what's left out stays as it was); false, with `why`, for one that isn't that.

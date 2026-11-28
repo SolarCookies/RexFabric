@@ -52,7 +52,7 @@ toolbar, the mod picker, the mod's graphs and saving them.
 | Part | Holds |
 |---|---|
 | Toolbar | The mod picker, Save, Save and Reload, Undo, Redo, and the graph's state: no problems, warnings, or how many errors |
-| Left | The mod's graphs, with the open one's Event Graph under it, then the graph's functions, macros, variables and event dispatchers. Each section's round + adds one; right click a row to delete it (or, for a graph, rename it) |
+| Left | The mod's graphs, with the open one's Event Graph under it, then the graph's functions, macros, variables and event dispatchers, and in an avatar class's own graph its components. Each section's round + adds one (components are added in the class's Avatar section); right click a row to delete it (or, for a graph, rename it) |
 | Middle | The canvas, with the graph it shows above it (Event Graph, or Event Graph > Function Name), and a Lua tab showing exactly what the graph saves as |
 | Right | The selected node's settings, or the selected function, macro or variable, the graph's problems, and the error from the last time the mod's scripts ran |
 
@@ -63,8 +63,9 @@ toolbar, the mod picker, the mod's graphs and saving them.
 | Drag a variable from the sidebar | Ask whether to Get, Set, branch on (Bools) or Increment and Decrement (numbers) it where it's dropped. Ctrl drops a Get at once, Alt a Set |
 | Drag a function or macro from the sidebar | Use it where it's dropped |
 | Drag an event dispatcher from the sidebar | Ask whether to Call it, Bind an event to it, Unbind one or all, or add a Custom Event taking its params |
+| Drag a component from the sidebar | A Get Component of it where it's dropped: a reference to Self's component, to get and set its values (Components) |
 | Drag from an event's top right corner | The square delegate pin: link it to Set Timer by Event or Bind Event, and they run the event's chain |
-| Drag from a pin into empty space | Add a node connected to that pin; the menu only offers nodes with a pin that fits |
+| Drag from a pin into empty space | Add a node connected to that pin; the menu only offers nodes with a pin that fits. From a typed pin (a struct, an object, an enum, a component, a number) a node only fits through a pin of that type, not through a pin taking any value, so dragging from a struct offers what uses that struct rather than everything; from an Any pin, everything still fits |
 | Drag between pins | Link them, if their types fit; a tooltip says why not when they don't |
 | Double click a link | Add a reroute there: a dot the link passes through, dragged to lead the link around things. Its grips take more links, in on the left and out on the right. Deleting it joins its link up again |
 | Wheel, right drag | Zoom, pan |
@@ -76,7 +77,7 @@ toolbar, the mod picker, the mod's graphs and saving them.
 
 Unlinked inputs are typed into on the node itself. Whole numbers are typed as text, so `0x82558D28` stays hex in the script. Nodes with errors get a red rim. A variable's Get is drawn compact, as one row: the variable's name and its value's pin.
 
-With RexGlass in the game, the whole window is Toon's drifting aurora, the canvas and the panels around it alike. The sidebar and the details panel are glass panes over it, the buttons are pills of glass lit in what they do (blue to save, green to add, red to delete), and the nodes are glass panels tinted by kind, as in Toon. The window keeps RexGlass's theme while it's open even in a game that keeps its own look elsewhere. When the game's renderer hands RexGlass the screen as drawn so far (its `Config::screen`, as ReTiP does), each node refracts what's really under it: the aurora, the grid, wires running under it and other nodes. Without that, a node refracts a description of the canvas, its aurora and grid. Without RexGlass the nodes are flat tinted shapes over a shifting gradient, and the buttons are plain ones in the same colors.
+With RexGlass in the game, the whole window is Toon's drifting aurora, the canvas and the panels around it alike. The sidebar and the details panel are glass panes over it, the buttons are pills of glass lit in what they do (blue to save, green to add, red to delete), and the nodes are glass panels tinted by kind, as in Toon. The window keeps RexGlass's theme while it's open even in a game that keeps its own look elsewhere. When the game's renderer hands RexGlass the screen as drawn so far (its `Config::screen`, as ReTiP does), each node refracts what's really under it: the aurora, the grid, wires running under it and other nodes. Without that, a node refracts a description of the canvas, its aurora and grid. Without RexGlass the nodes are flat tinted shapes over a shifting gradient, and the buttons are plain ones in the same colors. In the Unreal look (docs/setup.md, Looks) the graph is a Blueprint graph: a flat dark canvas with darker grid lines, near black nodes with rounded corners and a header in their color fading to the right, a grey edge under the pointer and an orange one on a selected node.
 
 ## How a graph runs
 
@@ -209,6 +210,23 @@ too. Other events don't go in a class graph, but Custom Events do.
 | Call Parent | In the chain of one of the avatar's events, runs the parent class's chain of the same event with the same values (`rex.content.call_parent`) |
 | Get Value, Set Value | A property of the avatar's class, picked in the details panel from the class of what's linked into Avatar, or Self's. The add menu offers one of each of Self's properties under Avatars/Self |
 
+### Components
+
+A class graph's sidebar lists the class's components, its inherited ones first. Dragging one onto the graph drops a Get
+Component of it: a reference to that component of the avatar, as a blueprint's component variable is.
+
+| Node | Does |
+|---|---|
+| Get Component | One of an avatar's components, picked by its name in the details panel from the class of what's linked into Avatar, or Self's. Its Component output is typed by the component's type (`rex.content` `avatar:component(name)`) |
+| Get (property), Set (property) | One property of a component type, read from or set on the component linked into Component. The add menu offers one of each for every property of every component type, under Components and the type's name; dragged from a component's pin, it offers its type's alone. A value set shows at once: the component's `apply`, or it's attached again with it (content_and_classes.md, Components). Trouble in Paradise's FX emitter stops its effect with Set active off |
+
+```
+On Interact (Button) -> Set active (Get Component GreenFlame, false)
+```
+
+A component pin is yellow, and only takes a component of its type (or any component's, for one that names no type);
+it isn't an object, so it doesn't go into an Avatar input.
+
 In a class graph an Avatar input left unlinked is Self, as a blueprint's Target is self, and the variables, the event
 dispatchers and what nodes keep (a Do Once, a Delay waiting) are each avatar's own: `My.Count` in the script, in the
 table `rex.content.own` keeps for the avatar. Every function the script writes takes Self first, so the graph's own
@@ -267,7 +285,10 @@ A reroute takes the type of what comes into it, or else of what it goes to, and 
 | String | Pink | Text |
 | Object | Blue | One of the game's objects, of the type the pin names |
 | Registers | Orange | A hook's or a midasm site's registers |
-| Any | Grey | Whatever comes in: a cvar's value, a game event's arguments |
+| Enum | Green | A value of an enum: a mod's by its name, a game's by its number. A game event's argument the game names as one of its enums (`button:InteractButton` in its Args) is an Enum pin of it |
+| Struct | Dark blue | A value of a struct: a table of its fields |
+| Component | Yellow | One component of an avatar, of the type the pin names (Components) |
+| Any | Grey | Whatever comes in: a cvar's value, a game event's arguments the game gave no type |
 
 Ints go into Float pins. Anything goes into an Any pin, and an Any output goes anywhere, as Lua won't know until it runs. Hovering a pin shows its name and type.
 

@@ -61,6 +61,19 @@ void NodeGraphStyle::Apply() {
   style.Colors[ed::StyleColor_SelLinkBorder] = ImVec4(0.6f, 0.8f, 1.0f, 0.9f);
   style.Colors[ed::StyleColor_Flow] = ImVec4(1.0f, 1.0f, 1.0f, 0.3f);
   style.Colors[ed::StyleColor_FlowMarker] = ImVec4(1.0f, 1.0f, 1.0f, 0.6f);
+
+  // A theme's graph (Unreal's Blueprint graph, or the game's own): its rounding, tighter padding, its grid and selection.
+  if (const GraphLook* look = CurrentGraphLook()) {
+    style.NodeRounding = look->rounding;
+    style.NodePadding = ImVec4(10.0f, 6.0f, 10.0f, 8.0f);
+    style.PinRounding = 4.0f;
+    style.LinkStrength = 110.0f;
+    style.Colors[ed::StyleColor_Bg] = look->canvas;
+    style.Colors[ed::StyleColor_Grid] = look->grid;
+    style.Colors[ed::StyleColor_NodeSelRect] = look->select_rect;
+    style.Colors[ed::StyleColor_NodeSelRectBorder] = look->select_rect_edge;
+    style.Colors[ed::StyleColor_SelLinkBorder] = look->selected;
+  }
 }
 
 void NodeGraphStyle::DrawBackdrop(const ImVec2& min, const ImVec2& max, float rounding) {
@@ -81,6 +94,13 @@ void NodeGraphStyle::DrawBackdrop(const ImVec2& min, const ImVec2& max, float ro
     return;
   }
 #endif
+
+  // A theme's flat backdrop; imgui-node-editor draws the graph's own canvas and grid over it.
+  if (const GraphLook* look = CurrentGraphLook()) {
+    if (look->backdrop.w > 0.0f) draw->AddRectFilled(min, max, ImGui::ColorConvertFloat4ToU32(look->backdrop), rounding, ImDrawFlags_RoundCornersBottom);
+    draw->PopClipRect();
+    return;
+  }
 
   // A deep blue to violet gradient whose corners drift slowly, so the canvas never looks quite still.
   const float phase = time_ * 6.2831853f / kBackdropCycle;
@@ -162,6 +182,41 @@ void NodeGraphStyle::EndNode(int node, const ImVec4& color, float header_bottom,
     return;
   }
 #endif
+
+  // A theme's node (Unreal's Blueprint node, or the game's own): its body, a header in the node's color fading toward
+  // its right, and an edge that shows the pointer, the selection and a problem.
+  if (const GraphLook* look = CurrentGraphLook()) {
+    ImVec4 body = look->body;
+    body.w *= appear;
+    draw->AddRectFilled(min, max, ImGui::ColorConvertFloat4ToU32(body), look->rounding);
+    if (header_bottom > min.y) {
+      const ImVec2 header_max(max.x, header_bottom + 4.0f);
+      draw->AddRectFilled(min, header_max, Color(color, look->header_brightness, appear), look->rounding, ImDrawFlags_RoundCornersTop);
+      if (look->header_fade.w > 0.0f) {
+        const ImVec4& fade = look->header_fade;
+        const ImU32 clear = ImGui::ColorConvertFloat4ToU32(ImVec4(fade.x, fade.y, fade.z, 0.0f));
+        const ImU32 dark = ImGui::ColorConvertFloat4ToU32(ImVec4(fade.x, fade.y, fade.z, fade.w * appear));
+        draw->AddRectFilledMultiColor(ImVec2(min.x + (max.x - min.x) * 0.25f, min.y + look->rounding * 0.5f), ImVec2(max.x - look->rounding * 0.5f, header_max.y), clear, dark, dark, clear);
+      }
+      ImVec4 line = look->edge;
+      line.w *= 0.9f * appear;
+      draw->AddLine(ImVec2(min.x + 1.0f, header_max.y), ImVec2(max.x - 1.0f, header_max.y), ImGui::ColorConvertFloat4ToU32(line));
+    }
+    ImVec4 edge = look->edge;
+    float width = look->edge_width;
+    if (problem) {
+      edge = look->problem;
+      width = look->edge_width + 1.0f;
+    } else if (state.selected > 0.01f) {
+      edge = Mix(edge, look->selected, state.selected);
+      width = look->edge_width + 1.5f * state.selected;
+    } else if (state.hover > 0.01f) {
+      edge = Mix(edge, look->hovered, state.hover);
+    }
+    edge.w *= appear;
+    draw->AddRect(min, max, ImGui::ColorConvertFloat4ToU32(edge), look->rounding, 0, width);
+    return;
+  }
 
   draw->AddRectFilled(min, max, ImGui::ColorConvertFloat4ToU32(ImVec4(0.07f + color.x * 0.06f, 0.08f + color.y * 0.06f, 0.10f + color.z * 0.06f, 0.94f * appear)), kRounding);
   if (header_bottom > min.y) {

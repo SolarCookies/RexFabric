@@ -24,12 +24,16 @@ std::string Lower(std::string_view text) {
   return lower;
 }
 
-// A component of a spawned avatar: its type, where it hangs, its values and its own state.
+bool Same(std::string_view a, std::string_view b) { return Lower(a) == Lower(b); }
+
+// A component of a spawned avatar: its type, where it hangs, its values as content keeps them and as its type's
+// functions are given them, and its own state.
 struct Part {
   std::shared_ptr<const ComponentType> type;
   std::string name;
   int parent = -1;  // the part it's on, or -1 for the avatar
   Transform local;
+  nlohmann::json set = nlohmann::json::object();
   std::map<std::string, PropertyValue> values;
   std::any state;
   bool ticking = true;
@@ -99,7 +103,7 @@ const AvatarEvents& Events() {
 
 AvatarValues ValuesOf(const std::vector<Property>& properties) {
   AvatarValues values;
-  for (const Property& property : properties) values[property.name] = ToPropertyValue(property.value);
+  for (const Property& property : properties) PutValue(values, property.name, property.type, property.value);
   return values;
 }
 
@@ -120,7 +124,11 @@ void AddParts(const std::vector<Component>& components, int parent, std::vector<
     std::shared_ptr<const ComponentType> type = FindComponentType(component.type);
     if (!type) continue;  // checked as the class loaded; gone only if the game took it away
     Part part{.type = type, .name = component.name, .parent = parent, .local = component.transform};
-    for (const auto& [name, value] : ComponentValues(*type, component)) part.values[name] = ToPropertyValue(value);
+    for (const Property& property : type->properties) {
+      const auto found = component.properties.find(property.name);
+      part.set[property.name] = found != component.properties.end() ? *found : property.value;
+    }
+    part.values = ComponentValues(*type, component);
     parts.push_back(std::move(part));
     AddParts(component.children, static_cast<int>(parts.size()) - 1, parts);
   }
@@ -372,6 +380,75 @@ bool SetAvatarValue(uint32_t id, std::string_view property, const nlohmann::json
   }
   // Outside the lock: the backing calls into the game.
   if (avatar->backing->apply) Guarded(*avatar, "showing its values", [&] { avatar->backing->apply(avatar->handle, values); });
+  return true;
+}
+
+namespace {
+
+// A live avatar and one of its parts by name, or nulls with `why`.
+std::pair<std::shared_ptr<Avatar>, Part*> FindPart(uint32_t id, std::string_view component, std::string* why) {
+  std::shared_ptr<Avatar> avatar;
+  {
+    Registry& registry = Get();
+    std::lock_guard lock(registry.mutex);
+    avatar = registry.Find(id);
+  }
+  if (!avatar || avatar->removed) {
+    if (why) *why = "the avatar is gone";
+    return {};
+  }
+  for (Part& part : avatar->parts) {
+    if (Same(part.name, component)) return {avatar, &part};
+  }
+  if (why) *why = avatar->path + " has no component " + std::string(component);
+  return {};
+}
+
+const Property* PartProperty(const Part& part, std::string_view property) {
+  for (const Property& known : part.type->properties) {
+    if (Same(known.name, property)) return &known;
+  }
+  return nullptr;
+}
+
+}  // namespace
+
+std::string ComponentTypeOf(uint32_t id, std::string_view component) {
+  const auto [avatar, part] = FindPart(id, component, nullptr);
+  return part ? part->type->path : std::string();
+}
+
+std::optional<nlohmann::json> ComponentValue(uint32_t id, std::string_view component, std::string_view property) {
+  const auto [avatar, part] = FindPart(id, component, nullptr);
+  const Property* known = part ? PartProperty(*part, property) : nullptr;
+  if (!known) return std::nullopt;
+  return part->set.value(known->name, known->value);
+}
+
+bool SetComponentValue(uint32_t id, std::string_view component, std::string_view property, const nlohmann::json& value, std::string* why) {
+  const auto [avatar, part] = FindPart(id, component, why);
+  if (!part) return false;
+  const Property* known = PartProperty(*part, property);
+  if (!known) {
+    if (why) *why = "a " + part->type->path + " has no property " + std::string(property);
+    return false;
+  }
+  nlohmann::json fitted;
+  if (!FitValue(LoadedTypes(), known->type, value, &fitted, why)) return false;
+  part->set[known->name] = std::move(fitted);
+  part->values.clear();
+  for (const Property& each : part->type->properties) PutValue(part->values, each.name, each.type, part->set.value(each.name, each.value));
+  const size_t index = static_cast<size_t>(part - avatar->parts.data());
+  const std::vector<Transform> world = PartPlaces(*avatar, PlaceOf(*avatar));
+  if (part->type->apply) {
+    RunPart(*avatar, index, world, 0.0, part->type->apply, "apply");
+    return true;
+  }
+  // Without an apply of its own: as new, with the new values.
+  RunPart(*avatar, index, world, 0.0, part->type->detach, "detach");
+  avatar->parts[index].state.reset();
+  avatar->parts[index].ticking = true;
+  RunPart(*avatar, index, world, 0.0, avatar->parts[index].type->attach, "attach");
   return true;
 }
 

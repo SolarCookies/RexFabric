@@ -7,7 +7,7 @@
 namespace rexfabric::graph {
 namespace {
 
-constexpr std::array<std::pair<PinKind, const char*>, 12> kKindNames = {{
+constexpr std::array<std::pair<PinKind, const char*>, 13> kKindNames = {{
     {PinKind::kExec, "exec"},
     {PinKind::kBool, "bool"},
     {PinKind::kInt, "int"},
@@ -20,6 +20,7 @@ constexpr std::array<std::pair<PinKind, const char*>, 12> kKindNames = {{
     {PinKind::kAny, "any"},
     {PinKind::kEnum, "enum"},
     {PinKind::kStruct, "struct"},
+    {PinKind::kComponent, "component"},
 }};
 
 constexpr std::array<std::pair<PinContainer, const char*>, 3> kContainerNames = {{

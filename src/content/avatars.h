@@ -63,6 +63,17 @@ std::optional<nlohmann::json> AvatarValue(uint32_t id, std::string_view property
 // doesn't fit. On the thread the avatars tick on.
 bool SetAvatarValue(uint32_t id, std::string_view property, const nlohmann::json& value, std::string* why);
 
+// A component of an avatar, by its name in the avatar's class: its type ("TiP/FxEmitter"), empty for an avatar or
+// component that isn't there. On the thread the avatars tick on.
+std::string ComponentTypeOf(uint32_t id, std::string_view component);
+// One of a component's property values on the avatar: set on it, or else the class's; none for an avatar, component or
+// property that isn't there.
+std::optional<nlohmann::json> ComponentValue(uint32_t id, std::string_view component, std::string_view property);
+// Sets one on that avatar's component alone, fitted to the property's type: its type's apply shows it, or the component
+// is detached and attached again with it. False with `why` for what isn't there or doesn't fit. On the thread the
+// avatars tick on.
+bool SetComponentValue(uint32_t id, std::string_view component, std::string_view property, const nlohmann::json& value, std::string* why);
+
 // Whether the avatar went because its backing went with its world (the game left it), rather than being removed.
 bool WentWithItsWorld(uint32_t id);
 

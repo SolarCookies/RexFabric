@@ -38,18 +38,13 @@ constexpr float kOwnFarPerDistance = 50.0f;
 constexpr int kGridLines = 10;
 constexpr float kGridStepsPerDistance = 0.05f;
 constexpr float kGridNearPerStep = 0.01f;
-constexpr ImU32 kGridLine = IM_COL32(200, 205, 215, 90);
-constexpr ImU32 kGridAxis = IM_COL32(225, 228, 235, 170);
 
-constexpr float kGizmoSize = 0.16f;  // of the viewport's height, in clip space (ImGuizmo's default is 0.1)
+constexpr float kGizmoSize = 0.16f;
+// A ring on the ground: how many straight pieces go round it, and how thick they are.
+constexpr int kRingSegments = 64;
+constexpr float kRingThickness = 1.5f;  // of the viewport's height, in clip space (ImGuizmo's default is 0.1)
 constexpr float kMarkerRadius = 5.0f;
 constexpr float kPickRadius = 9.0f;
-constexpr ImU32 kBackground = IM_COL32(28, 31, 38, 255);
-constexpr ImU32 kInheritedMarker = IM_COL32(150, 156, 170, 220);
-constexpr ImU32 kOwnMarker = IM_COL32(255, 170, 60, 235);
-constexpr ImU32 kSelectedMarker = IM_COL32(255, 235, 120, 255);
-constexpr ImU32 kMarkerOutline = IM_COL32(0, 0, 0, 200);
-constexpr ImVec4 kMessageColor{0.92f, 0.78f, 0.45f, 1.0f};
 
 constexpr const char* kNoRenderer = "No viewport renderer: the game has not registered one, so avatars can't be previewed. Components can still be edited by their values.";
 
@@ -99,38 +94,78 @@ float GridStep(const Matrix& view) {
   return power * 10.0f;
 }
 
-// The ground's grid (y = 0 in the avatar's space) under the camera. Each line is taken into the camera's space, the part
-// behind its near plane cut off (the camera looks down its -z), then projected.
-void DrawGround(ImDrawList* draw, const Matrix& view, const Matrix& projection, const ImVec2& origin, const ImVec2& size) {
-  const float step = GridStep(view);
-  const float near_z = -step * kGridNearPerStep;
-  const auto to_camera = [&view](float x, float z) {
-    std::array<float, 3> c{};
-    for (int k = 0; k < 3; ++k) c[k] = x * view[k] + z * view[8 + k] + view[12 + k];
-    return c;
-  };
-  const auto to_screen = [&](const std::array<float, 3>& c) {
-    float clip[4];
-    for (int k = 0; k < 4; ++k) clip[k] = c[0] * projection[k] + c[1] * projection[4 + k] + c[2] * projection[8 + k] + projection[12 + k];
-    return ImVec2(origin.x + (clip[0] / clip[3] * 0.5f + 0.5f) * size.x, origin.y + (0.5f - clip[1] / clip[3] * 0.5f) * size.y);
-  };
-  const auto line = [&](float x0, float z0, float x1, float z1, ImU32 colour) {
-    std::array<float, 3> a = to_camera(x0, z0), b = to_camera(x1, z1);
-    if (a[2] > near_z && b[2] > near_z) return;
+// Lines on the ground (y = 0 in the avatar's space) as the camera sees them: each taken into the camera's space, the
+// part behind its near plane cut off (the camera looks down its -z), then projected.
+class GroundPen {
+ public:
+  GroundPen(ImDrawList* draw, const Matrix& view, const Matrix& projection, const ImVec2& origin, const ImVec2& size) : draw_(draw), view_(view), projection_(projection), origin_(origin), size_(size), near_z_(-GridStep(view) * kGridNearPerStep) {}
+
+  void Line(float x0, float z0, float x1, float z1, ImU32 colour, float thickness = 1.0f) const {
+    std::array<float, 3> a = ToCamera(x0, z0), b = ToCamera(x1, z1);
+    if (a[2] > near_z_ && b[2] > near_z_) return;
     // The part in front of the near plane.
-    if (a[2] > near_z || b[2] > near_z) {
-      const float t = (near_z - a[2]) / (b[2] - a[2]);
-      const std::array<float, 3> cut{a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, near_z};
-      (a[2] > near_z ? a : b) = cut;
+    if (a[2] > near_z_ || b[2] > near_z_) {
+      const float t = (near_z_ - a[2]) / (b[2] - a[2]);
+      const std::array<float, 3> cut{a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, near_z_};
+      (a[2] > near_z_ ? a : b) = cut;
     }
-    draw->AddLine(to_screen(a), to_screen(b), colour);
-  };
+    draw_->AddLine(ToScreen(a), ToScreen(b), colour, thickness);
+  }
+
+  // Where a point of the ground lands on the screen; none behind the near plane.
+  std::optional<ImVec2> Point(float x, float z) const {
+    const std::array<float, 3> c = ToCamera(x, z);
+    if (c[2] > near_z_) return std::nullopt;
+    return ToScreen(c);
+  }
+
+ private:
+  std::array<float, 3> ToCamera(float x, float z) const {
+    std::array<float, 3> c{};
+    for (int k = 0; k < 3; ++k) c[k] = x * view_[k] + z * view_[8 + k] + view_[12 + k];
+    return c;
+  }
+
+  ImVec2 ToScreen(const std::array<float, 3>& c) const {
+    float clip[4];
+    for (int k = 0; k < 4; ++k) clip[k] = c[0] * projection_[k] + c[1] * projection_[4 + k] + c[2] * projection_[8 + k] + projection_[12 + k];
+    return ImVec2(origin_.x + (clip[0] / clip[3] * 0.5f + 0.5f) * size_.x, origin_.y + (0.5f - clip[1] / clip[3] * 0.5f) * size_.y);
+  }
+
+  ImDrawList* draw_;
+  const Matrix& view_;
+  const Matrix& projection_;
+  ImVec2 origin_, size_;
+  float near_z_;
+};
+
+// The ground's grid under the camera.
+void DrawGround(ImDrawList* draw, const Matrix& view, const Matrix& projection, const ImVec2& origin, const ImVec2& size) {
+  const GroundPen pen(draw, view, projection, origin, size);
+  const float step = GridStep(view);
   const float reach = step * static_cast<float>(kGridLines);
   for (int i = -kGridLines; i <= kGridLines; ++i) {
     const float at = step * static_cast<float>(i);
-    const ImU32 colour = i == 0 ? kGridAxis : kGridLine;
-    line(at, -reach, at, reach, colour);
-    line(-reach, at, reach, at, colour);
+    const ImU32 colour = ImGui::ColorConvertFloat4ToU32(i == 0 ? CurrentViewportLook().axis : CurrentViewportLook().grid);
+    pen.Line(at, -reach, at, reach, colour);
+    pen.Line(-reach, at, reach, at, colour);
+  }
+}
+
+// The class's rings (content.h, ClassDecl::rings) on the ground round the avatar's feet, each labelled where it crosses
+// the avatar's +x.
+void DrawRings(ImDrawList* draw, const std::vector<content::ViewportRing>& rings, const Matrix& view, const Matrix& projection, const ImVec2& origin, const ImVec2& size) {
+  const GroundPen pen(draw, view, projection, origin, size);
+  for (const content::ViewportRing& ring : rings) {
+    if (ring.radius <= 0.0) continue;
+    const ImU32 colour = ImGui::ColorConvertFloat4ToU32(ImVec4(ring.colour[0], ring.colour[1], ring.colour[2], ring.colour[3]));
+    const float r = static_cast<float>(ring.radius);
+    for (int i = 0; i < kRingSegments; ++i) {
+      const float a = 2.0f * std::numbers::pi_v<float> * static_cast<float>(i) / kRingSegments;
+      const float b = 2.0f * std::numbers::pi_v<float> * static_cast<float>(i + 1) / kRingSegments;
+      pen.Line(r * std::cos(a), r * std::sin(a), r * std::cos(b), r * std::sin(b), colour, kRingThickness);
+    }
+    if (const std::optional<ImVec2> at = pen.Point(r, 0.0f); at && !ring.label.empty()) draw->AddText(ImVec2(at->x + 4.0f, at->y - ImGui::GetTextLineHeight()), colour, ring.label.c_str());
   }
 }
 
@@ -189,7 +224,7 @@ std::vector<content::ViewportPart> PartsOf(const std::vector<Placed>& placed) {
   for (const Placed& component : placed) {
     content::ViewportPart part{.name = component.name, .type = component.component->type, .world = component.world, .own = component.own != nullptr};
     if (component.type) {
-      for (const auto& [name, value] : content::ComponentValues(*component.type, *component.component)) part.values[name] = content::ToPropertyValue(value);
+      part.values = content::ComponentValues(*component.type, *component.component);
     }
     parts.push_back(std::move(part));
   }
@@ -206,9 +241,9 @@ content::AvatarValues ClassViewValues(const std::vector<content::Property>& inhe
     for (const auto& [key, value] : asset.defaults.items()) {
       if (!set && Same(key, property.name)) set = &value;
     }
-    values[property.name] = content::ToPropertyValue(set ? *set : property.value);
+    content::PutValue(values, property.name, property.type, set ? *set : property.value);
   }
-  for (const content::Property& property : asset.properties) values[property.name] = content::ToPropertyValue(property.value);
+  for (const content::Property& property : asset.properties) content::PutValue(values, property.name, property.type, property.value);
   return values;
 }
 
@@ -353,7 +388,9 @@ bool AvatarViewport::Draw(const ImVec2& size, content::ViewportView view, const 
   // and its own background is clear, so the grid shows round it.
   ImDrawList* draw = ImGui::GetWindowDrawList();
   draw->PushClipRect(origin, end, true);
-  draw->AddRectFilled(origin, end, kBackground);
+  const ImU32 top = ImGui::ColorConvertFloat4ToU32(CurrentViewportLook().background_top);
+  const ImU32 bottom = ImGui::ColorConvertFloat4ToU32(CurrentViewportLook().background_bottom);
+  draw->AddRectFilledMultiColor(origin, end, top, top, bottom, bottom);
   ImGuizmo::SetDrawlist(draw);
   ImGuizmo::SetGizmoSizeClipSpace(kGizmoSize);
   ImGuizmo::SetRect(origin.x, origin.y, canvas.x, canvas.y);
@@ -361,6 +398,8 @@ bool AvatarViewport::Draw(const ImVec2& size, content::ViewportView view, const 
   ImGuizmo::PushID(static_cast<int>(id_));
   DrawGround(draw, camera_view, projection, origin, canvas);
   if (image && image->texture != 0) draw->AddImage(ImTextureRef(static_cast<ImTextureID>(image->texture)), origin, end, ImVec2(0.0f, 0.0f), ImVec2(image->uv_max[0], image->uv_max[1]));
+  // Over the game's image, as wireframes are drawn over what they measure.
+  if (!view.class_path.empty()) DrawRings(draw, content::RingsOf(view.class_path, view.values), camera_view, projection, origin, canvas);
 
   // The markers: every component with a place, the class's own over the inherited ones.
   const Matrix view_projection = Multiply(camera_view, projection);
@@ -371,9 +410,10 @@ bool AvatarViewport::Draw(const ImVec2& size, content::ViewportView view, const 
     const std::optional<ImVec2> at = Project(component.world.position, view_projection, origin, canvas);
     if (!at) continue;
     const bool is_selected = component.own && component.name == selected;
-    const ImU32 color = is_selected ? kSelectedMarker : component.own ? kOwnMarker : kInheritedMarker;
+    const ViewportLook& look = CurrentViewportLook();
+    const ImU32 color = ImGui::ColorConvertFloat4ToU32(is_selected ? look.marker_selected : component.own ? look.marker_own : look.marker_inherited);
     draw->AddCircleFilled(*at, kMarkerRadius, color);
-    draw->AddCircle(*at, kMarkerRadius, kMarkerOutline, 0, 1.5f);
+    draw->AddCircle(*at, kMarkerRadius, ImGui::ColorConvertFloat4ToU32(look.marker_outline), 0, 1.5f);
     draw->AddText(ImVec2(at->x + kMarkerRadius * 2.0f, at->y - ImGui::GetTextLineHeight() * 0.5f), color, component.name.c_str());
     const float dx = mouse.x - at->x, dy = mouse.y - at->y;
     if (component.own && dx * dx + dy * dy <= kPickRadius * kPickRadius) under_mouse = &component;
@@ -429,7 +469,7 @@ bool AvatarViewport::Draw(const ImVec2& size, content::ViewportView view, const 
     const float wrap = canvas.x - ImGui::GetStyle().WindowPadding.x * 2.0f;
     ImGui::SetCursorScreenPos(ImVec2(origin.x + ImGui::GetStyle().WindowPadding.x, origin.y + ImGui::GetStyle().WindowPadding.y));
     ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + wrap);
-    ImGui::TextColored(kMessageColor, "%s", message);
+    ImGui::TextColored(CurrentViewportLook().message, "%s", message);
     ImGui::PopTextWrapPos();
   }
   draw->PopClipRect();
