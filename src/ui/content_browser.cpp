@@ -19,6 +19,7 @@
 #include "../content/tables.h"
 #include "../content/types.h"
 #include "file_picker.h"
+#include "full_editor.h"
 #include "glass.h"
 #include "widgets.h"
 #include "game_asset_editor.h"
@@ -138,6 +139,8 @@ ContentBrowserWindow::ContentBrowserWindow(MenuModel& model, std::function<void(
 }
 
 ContentBrowserWindow::~ContentBrowserWindow() {
+  // Full editor mode is laid out round the browser, which draws it: it goes with it.
+  full_editor::SetOn(false);
   if (auto* input = GuestInput()) input->ReleaseUIBlock();
   if (closed_) closed_();
 }
@@ -246,6 +249,7 @@ void ContentBrowserWindow::OnDraw(ImGuiIO& io) {
     if (!navigate_after_refresh_.empty()) Navigate(std::exchange(navigate_after_refresh_, {}));
   }
   thumbnails_->Poll();
+  full_editor::BeginFrame();
 
   ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.6f), ImGuiCond_FirstUseEver, ImVec2(0.5f, 0.5f));
   ImGui::SetNextWindowSize(ImVec2(1320.0f, 720.0f), ImGuiCond_FirstUseEver);
@@ -273,6 +277,7 @@ void ContentBrowserWindow::OnDraw(ImGuiIO& io) {
   }
   ImGui::End();
   DrawEditors();
+  full_editor::EndFrame();
   if (!open) Hide();
 }
 
@@ -314,6 +319,9 @@ void ContentBrowserWindow::Refresh() {
 // Top ---------------------------------------------------------------------------------------------------
 
 void ContentBrowserWindow::DrawToolbar() {
+  if (glass::Button("Full Editor", full_editor::On() ? glass::kAccent : glass::kNeutral)) full_editor::SetOn(!full_editor::On());
+  ImGui::SetItemTooltip("Full editor mode: every window docked round the game's picture, as a game editor lays them out");
+  ImGui::SameLine();
   if (glass::Button("Add", glass::kCreate)) ImGui::OpenPopup("##add");
   ImGui::SetItemTooltip("A new folder, asset or mod");
   DrawAddMenu();
@@ -929,6 +937,17 @@ void ContentBrowserWindow::OpenEditor(const std::string& path, TileKind kind) {
   editors_.push_back(std::move(editor));
 }
 
+void ContentBrowserWindow::OpenWorld(const std::string& path) {
+  // One world is edited at a time: the last one's editor closes, asking to save its changes first.
+  for (const auto& editor : editors_) {
+    if (!edited_world_.empty() && Same(editor->path(), edited_world_) && !Same(editor->path(), path)) editor->RequestClose();
+  }
+  edited_world_ = path;
+  OpenEditor(path, TileKind::kWorld);
+  full_editor::SetOn(true);
+  if (!Same(content::CurrentWorld(), path) && content::CanEnterWorlds()) content::EnterWorld(path, true);
+}
+
 void ContentBrowserWindow::Open(const Tile& tile) {
   switch (tile.kind) {
     case TileKind::kMod:
@@ -944,9 +963,9 @@ void ContentBrowserWindow::Open(const Tile& tile) {
     case TileKind::kMapEdit:
     case TileKind::kMaterial:
     case TileKind::kMesh:
-    case TileKind::kWorld:
     case TileKind::kGameAsset:
     case TileKind::kGameTable: OpenEditor(tile.path, tile.kind); break;
+    case TileKind::kWorld: OpenWorld(tile.path); break;
     case TileKind::kOther: SetStatus("No editor opens this kind of asset yet", true); break;
   }
 }

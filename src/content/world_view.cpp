@@ -59,4 +59,39 @@ std::vector<WorldHit> WorldHits() {
   }
 }
 
+bool CanFlyWorldCamera() {
+  const std::shared_ptr<const WorldViewDecl> view = View();
+  return view && view->fly && view->land;
+}
+
+void FlyWorldCamera(const WorldFly& fly) {
+  const std::shared_ptr<const WorldViewDecl> view = View();
+  if (!view || !view->fly) return;
+  try {
+    view->fly(fly);
+  } catch (const std::exception& error) {
+    RF_WARN("content: flying the camera: {}", error.what());
+  }
+}
+
+void LandWorldCamera() {
+  const std::shared_ptr<const WorldViewDecl> view = View();
+  if (!view || !view->land) return;
+  try {
+    view->land();
+  } catch (const std::exception& error) {
+    RF_WARN("content: landing the camera: {}", error.what());
+  }
+}
+
+void PlaceWorldPicture(std::optional<WorldPicturePlace> place) {
+  const std::shared_ptr<const WorldViewDecl> view = View();
+  if (!view || !view->place) return;
+  try {
+    view->place(place);
+  } catch (const std::exception& error) {
+    RF_WARN("content: placing the game's picture: {}", error.what());
+  }
+}
+
 }  // namespace rexfabric::content

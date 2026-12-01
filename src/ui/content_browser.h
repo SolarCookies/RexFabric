@@ -103,6 +103,9 @@ class ContentBrowserWindow : public rex::ui::DialogBase, public EditorHost {
   void NavigateGameTables();
   void Open(const Tile& tile);
   void OpenEditor(const std::string& path, TileKind kind);
+  // A world opened: in full editor mode, as the one world being edited, the game asked to go there.
+  void OpenWorld(const std::string& path);
+  std::string edited_world_;  // the world being edited in full editor mode, by its path
   // What the asset at `path` is, as the content was last read.
   TileKind KindOf(std::string_view path) const;
   // Calls `visit` with the content of `mod` and of each mod it depends on.

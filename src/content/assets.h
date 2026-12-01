@@ -121,17 +121,6 @@ struct MeshAsset {
   bool operator==(const MeshAsset& other) const = default;
 };
 
-// A mod's world (docs/content_and_classes.md, Worlds), an asset of the class World: one of the game's worlds, its
-// base, as it is, with the map edits made for this world besides the base's own. The game enters it in place of its
-// base when something asks it to (a signpost that goes there).
-struct WorldAsset {
-  std::string base;
-  std::string help;
-  nlohmann::json rest = nlohmann::json::object();
-
-  bool operator==(const WorldAsset& other) const = default;
-};
-
 // One change a map edit makes to its world (docs/content_and_classes.md, Map edits): RexFabric's own Spawn, an avatar
 // of a class placed there, or one of the kinds the game declares (DeclareMapEditKind).
 inline constexpr std::string_view kSpawnEdit = "Spawn";
@@ -146,12 +135,33 @@ struct MapEditEntry {
   bool operator==(const MapEditEntry&) const = default;
 };
 
+// A mod's world (docs/content_and_classes.md, Worlds), an asset of the class World, in one of two shapes:
+// - built on a base: one of the game's worlds (or another mod's) as it is, with the map edits made for this world
+//   besides the base's own. The game enters it in place of its base when something asks it to (a signpost).
+// - made from a template: a level of its own. The game loads its template's level (ground, sky, light, the controllers
+//   it needs) without the template's own objects, and this world's `objects` in their place; map edits of the template
+//   aren't made in it.
+struct WorldAsset {
+  std::string base;
+  std::string template_world;  // "template" in the file
+  std::string help;
+  std::vector<MapEditEntry> objects;  // a template world's own objects, made as its first map edit
+  // "owns" in the file: the kinds of its template's objects it has taken as its own (Copy Template Objects), so the game
+  // shows only this world's objects of them, none when it has none left (Remove All). A kind it has objects of is its
+  // own whether listed or not.
+  std::vector<std::string> owns;
+  nlohmann::json rest = nlohmann::json::object();
+
+  bool operator==(const WorldAsset& other) const = default;
+};
+
 // A map edit (docs/content_and_classes.md, Map edits), an asset of the class MapEdit: the world it changes and its
 // edits, made in order each time the game enters that world.
 struct MapEditAsset {
   std::string world;
   std::string help;
   std::vector<MapEditEntry> edits;
+  std::vector<std::string> owns;  // a world's own objects only: the kinds it owns (WorldAsset::owns); not in a file
   nlohmann::json rest = nlohmann::json::object();
 
   bool operator==(const MapEditAsset& other) const = default;

@@ -5,6 +5,8 @@
 
 #include <cfloat>
 #include <concepts>
+#include <functional>
+#include <utility>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -25,6 +27,23 @@ inline constexpr float kViewportMinWidth = 16.0f;
 inline constexpr float kNameColumn = 9.0f;
 // A value the asset sets, rather than one it inherits.
 inline constexpr ImVec4 kOverriddenColor{0.55f, 0.75f, 1.0f, 1.0f};
+// How finely a transform's numbers drag.
+inline constexpr float kTransformDragSpeed = 0.05f;
+
+// `base`, or `base` with the first number after it that `taken` doesn't take: "NewField", "NewField2".
+std::string FreeName(const std::string& base, const std::function<bool(const std::string&)>& taken);
+
+// Up, down and remove for row `i` of `count`: which one was pressed, as a move of -1 or 1, or a removal.
+enum class RowAction { kNone, kUp, kDown, kRemove };
+RowAction RowButtons(size_t i, size_t count);
+
+// Carries out a row's action on each of the vectors, which go row for row.
+template <typename... Rows>
+void ApplyRowAction(RowAction action, size_t i, Rows&... rows) {
+  if (action == RowAction::kUp) (std::swap(rows[i], rows[i - 1]), ...);
+  if (action == RowAction::kDown) (std::swap(rows[i], rows[i + 1]), ...);
+  if (action == RowAction::kRemove) (rows.erase(rows.begin() + static_cast<ptrdiff_t>(i)), ...);
+}
 
 // A row of a two column table: its label, then the cursor in its field, as wide as the field.
 void LabelRow(const char* label);

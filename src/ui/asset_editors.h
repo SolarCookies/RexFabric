@@ -94,6 +94,12 @@ class AssetEditor {
   virtual std::string Title() const = 0;
   // How much wider than most its window opens.
   virtual float WidthFactor() const { return 1.0f; }
+  // In full editor mode (full_editor.h): the docked window it draws as ("rexfabric_world_settings") and that window's
+  // title, in place of its own window; none to stay a window of its own.
+  virtual const char* DockedId() const { return nullptr; }
+  virtual std::string DockedTitle() const { return Title(); }
+  // Windows of its own besides its main one (a world's Outliner and Details), after it, each frame it's open.
+  virtual void DrawBeside() {}
   // A window holding a node graph's canvas: the glass theme over all of it, as the node editor has it, and no
   // scrolling of the window, so the wheel zooms the canvas.
   virtual bool HoldsCanvas() const { return false; }

@@ -34,6 +34,8 @@ struct MapEditKind {
   std::function<uint64_t(std::string_view world, const Transform& at, const AvatarValues& values)> apply;
   std::function<void(uint64_t handle)> undo;
   std::function<bool(uint64_t handle, const Transform& at)> move;
+  bool point = true;
+  std::function<std::optional<double>(uint64_t handle, const WorldRay& ray)> hit;
 };
 
 std::shared_ptr<const MapEditKind> FindMapEditKind(std::string_view path);
@@ -47,6 +49,14 @@ bool HasWorld(std::string_view path);
 std::string WorldBase(std::string_view path);
 // The world the game says it's in now, empty for none.
 std::string CurrentWorld();
+
+// The game's way into a world and back (DeclareWorldTravel): whether it gave one, and asking for it. Any thread.
+bool CanEnterWorlds();
+void EnterWorld(std::string_view path, bool editing);
+void LeaveWorld();
+bool CanSimulateWorlds();
+void SimulateWorld(bool running);
+std::vector<WorldObject> TemplateObjects(std::string_view template_world);
 
 // Reads the worlds and the map edits of the enabled mods, in load order, after their classes are loaded; the world's
 // edits are made again on the next tick.
@@ -65,5 +75,16 @@ std::string MapEditProblem(std::string_view path, std::string_view edit);
 // Makes and undoes the edits as the world and the content say. On the thread RexFabric ticks on, before the avatars
 // tick.
 void TickMapEdits();
+
+// A click on the world's picture where no point is (docs/content_and_classes.md, Editing in the world): the made edit
+// whose shape the ray meets first (MapEditKindDecl::hit), looked for on the game's next tick. Any thread.
+void PickInWorld(const WorldRay& ray);
+// The pick's answer once it's there, taken once: the map edit's path (a world's own objects: the world's) and the edit's
+// name, both empty when nothing was met. Any thread.
+struct PickedEdit {
+  std::string path;
+  std::string name;
+};
+std::optional<PickedEdit> TakePicked();
 
 }  // namespace rexfabric::content

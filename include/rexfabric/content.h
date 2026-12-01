@@ -362,6 +362,62 @@ void SetWorld(std::string_view path);
 // its bases; empty for no world RexFabric knows or one not built on the game's. Any thread.
 std::string GameWorldOf(std::string_view path);
 
+// One object of a world as a map edit entry has it (docs/content_and_classes.md, Worlds): its name, its kind (Spawn, with
+// the class it spawns, or one of the game's kinds), its place and its values (a JSON object, as text). A template's own
+// objects come to a world made from it in this shape, and a world's own objects go back to the game in it.
+struct WorldObject {
+  std::string name;
+  std::string kind;
+  std::string spawn;
+  Transform transform;
+  std::string values;
+};
+
+// How the game takes the player into a world and back, for full editor mode and the World editor (docs/
+// content_and_classes.md, Full editor mode). Each is called from the editor's thread, hands the work to the game's
+// thread and logs why it couldn't; any may be empty for a game that can't. Before rexfabric::Start.
+//   enter             into a world (a mod's world, by its path). `editing`: to edit it, from a fresh state, its game
+//                     logic and time stopped, rather than to play it
+//   leave             back to where the player was
+//   simulate          a world being edited set running (true) or stopped again (false) where it is
+//   template_objects  the template's own objects (a game world's path), for a world made from it to take as its own;
+//                     empty for a template the game can't list
+struct WorldTravelDecl {
+  std::function<void(std::string_view world, bool editing)> enter;
+  std::function<void()> leave;
+  std::function<void(bool running)> simulate;
+  std::function<std::vector<WorldObject>(std::string_view template_world)> template_objects;
+};
+void DeclareWorldTravel(WorldTravelDecl decl);
+
+// The game's world a mod's world is made from as a level of its own (docs/content_and_classes.md, Worlds): the template
+// of the first world made from one in its chain, which the game loads without the template's own objects; empty for a
+// world only built on bases, one of the game's, or none. Any thread.
+std::string TemplateOf(std::string_view path);
+
+// Every loaded mod's world made from a template, by its path, in load order: the worlds a game gives levels of their own.
+// Any thread.
+std::vector<std::string> TemplateWorlds();
+
+// A world made from a template's own objects, as its editor has them while it's open (saved or not) and as loaded
+// otherwise, in order: what a game puts in the level it loads the world as, for the kinds it makes itself rather than
+// through their apply. Empty for a world not made from a template or one not loaded. Any thread.
+std::vector<WorldObject> WorldObjects(std::string_view world);
+
+// The kinds of a world made from a template's objects it owns, saved or not as WorldObjects has them: those it took as
+// its own (Copy Template Objects, Remove All in World Settings) and those it has objects of. The game shows only the
+// world's own objects of these, none for one it has none of, and its template's of the rest. Each with how many
+// objects of it the world has. Any thread.
+struct OwnedKind {
+  std::string kind;
+  size_t objects = 0;
+};
+std::vector<OwnedKind> WorldOwnedKinds(std::string_view world);
+
+// A count that changes whenever what WorldObjects and WorldOwnedKinds give may have changed (the content loaded, an
+// editor's unsaved change), for a game to work out again only then. Any thread.
+uint64_t MapEditsRevision();
+
 // The model file of a loaded mod's mesh asset ("MyMod/Town"; docs/content_and_classes.md, Meshes): the binary glTF
 // beside it, for the game to read. None, with `why`, for a path that isn't one. Any thread.
 std::optional<std::filesystem::path> MeshModelOf(std::string_view path, std::string* why = nullptr);
@@ -572,6 +628,8 @@ uint64_t EditorImage(std::string_view key, uint64_t version, uint32_t width, uin
 
 // A kind of map edit the game offers beside RexFabric's own Spawn: a model swapped, an actor removed. Its functions run
 // on the thread RexFabric ticks on, the game's, and may throw to refuse, with the reason as their message.
+struct WorldRay;
+
 struct MapEditKindDecl {
   // Under a path of the game's own ("TiP/ReplaceModel").
   std::string path;
@@ -586,6 +644,13 @@ struct MapEditKindDecl {
   // Moves what apply made to a new place, when only its place changed (an editor's gizmo): false, or none, and it's
   // undone and made again instead.
   std::function<bool(uint64_t handle, const Transform& at)> move;
+  // How the world editor shows an edit of it over the picture: as a point with its name (an edit with no shape of its
+  // own, a sound or a spawn point, or one worth seeing at a glance, a signpost), or not, for one picked by clicking its
+  // shape (`hit`). The selected edit always shows, with its gizmo.
+  bool point = true;
+  // How far along a ray (0 at its start, 1 at its end) what apply made is first met, none for a miss: a click on the
+  // picture selects the edit whose shape it meets first. On the game's thread. Empty for a kind with no shape.
+  std::function<std::optional<double>(uint64_t handle, const WorldRay& ray)> hit;
 };
 
 // Declares one of the game's kinds of map edit. Before rexfabric::Start, after the types its properties name; false
@@ -727,6 +792,25 @@ struct WorldHit {
   std::optional<std::array<double, 3>> point;
 };
 
+// The editor flying the game's camera through the world it edits (the right mouse held over the picture, docs/
+// content_and_classes.md, Editing in the world): how far to turn it, in degrees right and up, and how to move it, along
+// its own right, up and forward, each -1 to 1 of the game's flying speed, over `seconds`; `fast` while Shift is held.
+struct WorldFly {
+  double look_right = 0.0;
+  double look_up = 0.0;
+  std::array<double, 3> move{0.0, 0.0, 0.0};
+  bool fast = false;
+  double seconds = 0.0;
+};
+
+// Where on the window the game draws its picture (full editor mode's Viewport): left, top, right and bottom as fractions
+// of the window, and the region's shape in pixels, width over height, which the game draws its picture at so it fills
+// the region whatever its shape.
+struct WorldPicturePlace {
+  std::array<double, 4> region{0.0, 0.0, 1.0, 1.0};
+  double aspect = 1.0;
+};
+
 struct WorldViewDecl {
   // The camera of the picture shown now; false while no world is shown. Any thread.
   std::function<bool(WorldCamera& camera)> camera;
@@ -734,6 +818,14 @@ struct WorldViewDecl {
   std::function<void(std::vector<WorldRay> rays)> aim;
   // What the rays last tested hit, each with its ray. Any thread.
   std::function<std::vector<WorldHit>()> hits;
+  // Flying the camera: the editor takes it over with the first and keeps it where it was flown, until `land` gives it
+  // back to the game. Either may be empty for a game whose camera can't be flown. Any thread.
+  std::function<void(const WorldFly& fly)> fly;
+  std::function<void()> land;
+  // Where the game draws its picture (WorldPicturePlace); none for the whole window, at the game's own shape. Called
+  // each frame while it's placed, so a resized region reshapes the picture at once. May be empty for a game that can't.
+  // Any thread.
+  std::function<void(std::optional<WorldPicturePlace> place)> place;
 };
 
 // Registers the game's view of the world. Before rexfabric::Start; without one, map edits are edited by their values.

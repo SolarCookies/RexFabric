@@ -37,7 +37,7 @@ constexpr std::string_view kTableKeys[] = {"asset", "row", "help", "rows"};
 constexpr std::string_view kLanguageKeys[] = {"asset", "language", "help", "texts"};
 constexpr std::string_view kTextureKeys[] = {"asset", "help"};
 constexpr std::string_view kMeshKeys[] = {"asset", "help"};
-constexpr std::string_view kWorldKeys[] = {"asset", "base", "help"};
+constexpr std::string_view kWorldKeys[] = {"asset", "base", "template", "help", "objects", "owns"};
 constexpr std::string_view kMapEditKeys[] = {"asset", "world", "help", "edits"};
 constexpr std::string_view kMaterialKeys[] = {"asset", "type", "help", "values", "preview", "graph"};
 // A duplicate's name: the original's with this after it, then a number when that's taken.
@@ -726,17 +726,73 @@ bool WriteMeshAsset(const std::filesystem::path& file, const MeshAsset& asset, s
   return WriteJson(file, json, error);
 }
 
+namespace {
+
+// A list of map edit entries, as a map edit's "edits" and a template world's "objects" hold them.
+bool ReadEntries(const nlohmann::json& list, std::string_view key, std::vector<MapEditEntry>& out, std::string* error) {
+  if (!list.is_array()) {
+    if (error) *error = "\"" + std::string(key) + "\" is a list";
+    return false;
+  }
+  for (const nlohmann::json& entry : list) {
+    if (!entry.is_object()) {
+      if (error) *error = "an entry of \"" + std::string(key) + "\" is an object, not " + entry.dump();
+      return false;
+    }
+    MapEditEntry edit{.name = entry.value("name", std::string()), .kind = entry.value("kind", std::string(kSpawnEdit)), .spawn = entry.value("class", std::string()), .values = entry.value("values", nlohmann::json::object())};
+    if (!edit.values.is_object()) {
+      if (error) *error = edit.name + ": its values are an object";
+      return false;
+    }
+    if (!ReadTransform(entry.value("transform", nlohmann::json::object()), edit.transform, error)) return false;
+    out.push_back(std::move(edit));
+  }
+  return true;
+}
+
+nlohmann::ordered_json WriteEntries(const std::vector<MapEditEntry>& entries) {
+  nlohmann::ordered_json list = nlohmann::ordered_json::array();
+  for (const MapEditEntry& edit : entries) {
+    nlohmann::ordered_json entry{{"name", edit.name}, {"kind", edit.kind}};
+    if (edit.kind == kSpawnEdit) entry["class"] = edit.spawn;
+    if (nlohmann::ordered_json transform = WriteTransform(edit.transform); !transform.empty()) entry["transform"] = std::move(transform);
+    if (!edit.values.empty()) entry["values"] = nlohmann::ordered_json::parse(edit.values.dump());
+    list.push_back(std::move(entry));
+  }
+  return list;
+}
+
+}  // namespace
+
 std::optional<WorldAsset> ReadWorldAsset(const std::filesystem::path& file, std::string* error) {
   std::optional<nlohmann::json> json = ReadKind(file, kWorldKind, error);
   if (!json) return std::nullopt;
-  return WorldAsset{.base = json->value("base", std::string()), .help = json->value("help", std::string()), .rest = Rest(*json, kWorldKeys)};
+  WorldAsset asset{.base = json->value("base", std::string()), .template_world = json->value("template", std::string()), .help = json->value("help", std::string()), .rest = Rest(*json, kWorldKeys)};
+  if (!asset.base.empty() && !asset.template_world.empty()) {
+    if (error) *error = "a world has a base or a template, not both";
+    return std::nullopt;
+  }
+  if (!ReadEntries(json->value("objects", nlohmann::json::array()), "objects", asset.objects, error)) return std::nullopt;
+  const nlohmann::json owns = json->value("owns", nlohmann::json::array());
+  if (!owns.is_array() || !std::all_of(owns.begin(), owns.end(), [](const nlohmann::json& kind) { return kind.is_string(); })) {
+    if (error) *error = "owns isn't a list of kinds";
+    return std::nullopt;
+  }
+  for (const nlohmann::json& kind : owns) asset.owns.push_back(kind.get<std::string>());
+  return asset;
 }
 
 bool WriteWorldAsset(const std::filesystem::path& file, const WorldAsset& asset, std::string* error) {
   nlohmann::ordered_json json;
   json["asset"] = kWorldKind;
-  json["base"] = asset.base;
+  if (asset.template_world.empty()) {
+    json["base"] = asset.base;
+  } else {
+    json["template"] = asset.template_world;
+  }
   if (!asset.help.empty()) json["help"] = asset.help;
+  if (!asset.template_world.empty()) json["objects"] = WriteEntries(asset.objects);
+  if (!asset.template_world.empty() && !asset.owns.empty()) json["owns"] = asset.owns;
   for (const auto& [key, value] : asset.rest.items()) json[key] = value;
   return WriteJson(file, json, error);
 }
@@ -745,24 +801,7 @@ std::optional<MapEditAsset> ReadMapEditAsset(const std::filesystem::path& file, 
   std::optional<nlohmann::json> json = ReadKind(file, kMapEditKind, error);
   if (!json) return std::nullopt;
   MapEditAsset asset{.world = json->value("world", std::string()), .help = json->value("help", std::string()), .rest = Rest(*json, kMapEditKeys)};
-  const nlohmann::json edits = json->value("edits", nlohmann::json::array());
-  if (!edits.is_array()) {
-    if (error) *error = "\"edits\" is a list";
-    return std::nullopt;
-  }
-  for (const nlohmann::json& entry : edits) {
-    if (!entry.is_object()) {
-      if (error) *error = "an edit is an object, not " + entry.dump();
-      return std::nullopt;
-    }
-    MapEditEntry edit{.name = entry.value("name", std::string()), .kind = entry.value("kind", std::string(kSpawnEdit)), .spawn = entry.value("class", std::string()), .values = entry.value("values", nlohmann::json::object())};
-    if (!edit.values.is_object()) {
-      if (error) *error = "edit " + edit.name + ": its values are an object";
-      return std::nullopt;
-    }
-    if (!ReadTransform(entry.value("transform", nlohmann::json::object()), edit.transform, error)) return std::nullopt;
-    asset.edits.push_back(std::move(edit));
-  }
+  if (!ReadEntries(json->value("edits", nlohmann::json::array()), "edits", asset.edits, error)) return std::nullopt;
   return asset;
 }
 
@@ -771,15 +810,7 @@ bool WriteMapEditAsset(const std::filesystem::path& file, const MapEditAsset& as
   json["asset"] = kMapEditKind;
   json["world"] = asset.world;
   if (!asset.help.empty()) json["help"] = asset.help;
-  nlohmann::ordered_json edits = nlohmann::ordered_json::array();
-  for (const MapEditEntry& edit : asset.edits) {
-    nlohmann::ordered_json entry{{"name", edit.name}, {"kind", edit.kind}};
-    if (edit.kind == kSpawnEdit) entry["class"] = edit.spawn;
-    if (nlohmann::ordered_json transform = WriteTransform(edit.transform); !transform.empty()) entry["transform"] = std::move(transform);
-    if (!edit.values.empty()) entry["values"] = nlohmann::ordered_json::parse(edit.values.dump());
-    edits.push_back(std::move(entry));
-  }
-  json["edits"] = std::move(edits);
+  json["edits"] = WriteEntries(asset.edits);
   for (const auto& [key, value] : asset.rest.items()) json[key] = value;
   return WriteJson(file, json, error);
 }

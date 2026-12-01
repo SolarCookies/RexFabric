@@ -44,6 +44,26 @@ void LabelRow(const char* label) {
   ImGui::SetNextItemWidth(-FLT_MIN);
 }
 
+std::string FreeName(const std::string& base, const std::function<bool(const std::string&)>& taken) {
+  std::string name = base;
+  for (int number = 2; taken(name); ++number) name = base + std::to_string(number);
+  return name;
+}
+
+RowAction RowButtons(size_t i, size_t count) {
+  RowAction action = RowAction::kNone;
+  ImGui::BeginDisabled(i == 0);
+  if (ImGui::ArrowButton("##up", ImGuiDir_Up)) action = RowAction::kUp;
+  ImGui::EndDisabled();
+  ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
+  ImGui::BeginDisabled(i + 1 == count);
+  if (ImGui::ArrowButton("##down", ImGuiDir_Down)) action = RowAction::kDown;
+  ImGui::EndDisabled();
+  ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
+  if (glass::SmallButton("Remove", glass::kDanger)) action = RowAction::kRemove;
+  return action;
+}
+
 bool BeginLabelTable(const char* id) {
   if (!ImGui::BeginTable(id, 2, ImGuiTableFlags_SizingFixedFit)) return false;
   ImGui::TableSetupColumn("##label", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * kNameColumn);

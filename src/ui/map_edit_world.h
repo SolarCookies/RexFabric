@@ -13,6 +13,9 @@
 //   Drop            the selected edit put down on the ground under it
 //   Ground          a moved edit put down on the ground when the gizmo is let go
 //   Delete, Ctrl+D  the selected edit removed, or copied beside it
+//   Right mouse     held over the picture, flies the game's camera (where the game lets it): the pointer turns it,
+//                   W, A, S, D move it, Q and E down and up, Shift faster. It stays where it was flown until the
+//                   world tools stop (Edit in World off, the editor closed, the game leaving the world)
 //
 // The overlay takes the mouse only where it's used: over a marker or the gizmo, and everywhere while placing, so the
 // game keeps its own clicks and camera the rest of the time.
@@ -23,6 +26,8 @@
 #include <optional>
 #include <string>
 #include <vector>
+
+#include <imgui.h>
 
 #include "../content/assets.h"
 
@@ -44,16 +49,22 @@ class MapEditWorld {
 
   // Over the game's picture, once a frame while the editor is drawn: the markers, the gizmo, placing and dropping.
   // `selected` is the edit's name, changed by a click on a marker. Nothing while it's off or not available.
-  Result Draw(std::vector<content::MapEditEntry>& edits, std::string& selected, bool editor_focused);
+  // `path` is the asset the edits are of, which the game names a pick by (a click on an edit's shape, PickInWorld).
+  Result Draw(std::vector<content::MapEditEntry>& edits, const std::string& path, std::string& selected, bool editor_focused);
 
   bool active() const { return on_ && available_; }
+  // On without its button, as full editor mode has it.
+  void TurnOn() { on_ = true; }
   bool placing() const { return active() && placing_; }
   // A gizmo is being dragged: the edit is moving, and the editor keeps its history still until it's let go.
   bool held() const { return held_; }
-  // Stops everything and lets go of the rays it aimed.
+  // Stops everything, lets go of the rays it aimed and gives the camera back to the game.
   void Stop();
 
  private:
+  // The camera turned by the pointer's movement and moved by the keys, this frame.
+  void Fly(const ImGuiIO& io);
+
   enum class Tool { kMove, kTurn, kScale };
 
   bool on_ = false;
@@ -70,6 +81,8 @@ class MapEditWorld {
   // The last point under the pointer, as the game found it.
   std::optional<std::array<double, 3>> under_pointer_;
   bool aimed_ = false;
+  bool flying_ = false;  // the right mouse is held: the camera follows the pointer and the keys
+  bool flown_ = false;   // the camera was flown, and is the editor's until it lands
 };
 
 }  // namespace rexfabric::ui

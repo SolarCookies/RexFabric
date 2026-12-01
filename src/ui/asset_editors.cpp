@@ -23,7 +23,8 @@
 #include "../content/types.h"
 #include "avatar_viewport.h"
 #include "editor_parts.h"
-#include "map_edit_world.h"
+#include "full_editor.h"
+#include "map_entries.h"
 #include "material_graph_editor.h"
 #include "file_picker.h"
 #include "glass.h"
@@ -63,11 +64,6 @@ constexpr const char* kNewPropertyName = "NewProperty";
 constexpr const char* kNewFieldName = "NewField";
 constexpr const char* kNewValueName = "NewValue";
 constexpr const char* kNewComponentName = "NewComponent";
-constexpr const char* kNewEditName = "NewEdit";
-// How far a copied edit is put from the one it copies, along the world's x.
-constexpr double kDuplicateOffset = 2.0;
-// How finely a transform's numbers drag.
-constexpr float kTransformDragSpeed = 0.05f;
 // The side of the thumbnail a class's editor shows, in multiples of the font size.
 constexpr float kThumbnailSize = 5.0f;
 
@@ -85,38 +81,6 @@ std::string KeyOf(const nlohmann::json& object, std::string_view name) {
     if (Same(key, name)) return key;
   }
   return {};
-}
-
-// `base`, or `base` with the first number after it that `taken` doesn't take: "NewField", "NewField2".
-std::string FreeName(const std::string& base, const std::function<bool(const std::string&)>& taken) {
-  std::string name = base;
-  for (int number = 2; taken(name); ++number) name = base + std::to_string(number);
-  return name;
-}
-
-// Up, down and remove for row `i` of `count`: which one was pressed, as a move of -1 or 1, or a removal.
-enum class RowAction { kNone, kUp, kDown, kRemove };
-
-RowAction RowButtons(size_t i, size_t count) {
-  RowAction action = RowAction::kNone;
-  ImGui::BeginDisabled(i == 0);
-  if (ImGui::ArrowButton("##up", ImGuiDir_Up)) action = RowAction::kUp;
-  ImGui::EndDisabled();
-  ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
-  ImGui::BeginDisabled(i + 1 == count);
-  if (ImGui::ArrowButton("##down", ImGuiDir_Down)) action = RowAction::kDown;
-  ImGui::EndDisabled();
-  ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
-  if (glass::SmallButton("Remove", glass::kDanger)) action = RowAction::kRemove;
-  return action;
-}
-
-// Carries out a row's action on each of the vectors, which go row for row.
-template <typename... Rows>
-void ApplyRowAction(RowAction action, size_t i, Rows&... rows) {
-  if (action == RowAction::kUp) (std::swap(rows[i], rows[i - 1]), ...);
-  if (action == RowAction::kDown) (std::swap(rows[i], rows[i + 1]), ...);
-  if (action == RowAction::kRemove) (rows.erase(rows.begin() + static_cast<ptrdiff_t>(i)), ...);
 }
 
 // The paths a type and a value of it name that the mod may not use: the enum, struct or class the type names, and
@@ -1559,38 +1523,23 @@ void LanguageEditor::DrawRows() {
 // with where it is and the values it sets (docs/content_and_classes.md, Map edits).
 class MapEditEditor final : public DocumentEditor<content::MapEditAsset> {
  public:
-  MapEditEditor(EditorHost& host, std::string path, content::MapEditAsset asset) : DocumentEditor(host, std::move(path), std::move(asset)) { Resolve(); }
+  MapEditEditor(EditorHost& host, std::string path, content::MapEditAsset asset) : DocumentEditor(host, std::move(path), std::move(asset)), entries_(host, "edit") { entries_.Resolve(Mod()); }
   // The world goes back to the map edit as it was saved.
-  ~MapEditEditor() override {
-    world_.Stop();
-    content::EndPreview(path_);
-  }
+  ~MapEditEditor() override { content::EndPreview(path_); }
 
   bool Save() override;
-  void ContentChanged() override { Resolve(); }
+  void ContentChanged() override { entries_.Resolve(Mod()); }
 
  protected:
   std::string Title() const override { return std::string(content::NameOf(path_)) + " (map edit)"; }
   void DrawContents() override;
 
  private:
-  void Resolve();
   void DrawWorld();
-  RowAction DrawEdit(content::MapEditEntry& edit, size_t index, size_t count);
-  // The properties an edit's values are of: its class's for a spawn, its kind's for a game kind.
-  std::vector<Property> DeclaredFor(const content::MapEditEntry& edit) const;
-  void DrawValues(content::MapEditEntry& edit, const std::vector<Property>& declared);
-  // Editing in the world: its tools, and what the overlay did (a new spawn placed, an edit selected).
-  void DrawWorldTools();
-  void DrawInWorld();
   std::vector<EditorProblem> Problems();
+  bool InWorld() const { return !document_.world.empty() && Same(content::CurrentWorld(), document_.world); }
 
-  TypeChoices choices_;
-  std::vector<std::string> spawnable_;  // the avatar classes the mod may spawn
-  MapEditWorld world_;
-  std::string selected_;     // the edit selected, by name, in the tree and the world
-  bool reveal_ = false;      // the selected edit was picked in the world: its node is opened and scrolled to
-  std::string place_class_;  // the class Place spawns
+  MapEntries entries_;
 };
 
 bool MapEditEditor::Save() {
@@ -1606,103 +1555,24 @@ bool MapEditEditor::Save() {
   return true;
 }
 
-void MapEditEditor::Resolve() {
-  const ModInfo* mod = Mod();
-  choices_ = mod ? host_.Choices(mod->folder) : TypeChoices{};
-  spawnable_ = mod ? content::AvatarClassPaths(mod->folder) : std::vector<std::string>{};
-}
-
-std::vector<Property> MapEditEditor::DeclaredFor(const content::MapEditEntry& edit) const {
-  if (edit.kind == content::kSpawnEdit) return edit.spawn.empty() ? std::vector<Property>{} : content::InheritedProperties(host_.model().mods(), edit.spawn);
-  const std::shared_ptr<const content::MapEditKind> kind = content::FindMapEditKind(edit.kind);
-  return kind ? kind->properties : std::vector<Property>{};
-}
-
 void MapEditEditor::DrawContents() {
   DrawToolbar(CanUndo(), CanRedo());
   DrawProblems(Problems());
-  DrawInWorld();
+  entries_.DrawInWorld(document_.edits, path_, ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows));
   ImGui::BeginChild("##body");
   DrawWorld();
-  DrawWorldTools();
+  const ModInfo* mod = Mod();
+  std::string unavailable;
+  if (!content::HasWorldView()) unavailable = "The game gives no view of its world to edit in";
+  else if (!InWorld()) unavailable = "The game isn't in " + (document_.world.empty() ? std::string("its world") : document_.world) + " now";
+  else if (!mod || !mod->enabled) unavailable = "The mod is off, so its edits aren't in the world";
+  entries_.DrawWorldTools(document_.edits, unavailable);
   ImGui::SeparatorText("Edits");
-  size_t acted = 0;
-  RowAction action = RowAction::kNone;
-  for (size_t i = 0; i < document_.edits.size(); ++i) {
-    ImGui::PushID(static_cast<int>(i));
-    if (const RowAction pressed = DrawEdit(document_.edits[i], i, document_.edits.size()); pressed != RowAction::kNone) {
-      action = pressed;
-      acted = i;
-    }
-    ImGui::PopID();
-  }
-  ApplyRowAction(action, acted, document_.edits);
-  if (document_.edits.empty()) ImGui::TextDisabled("No edits yet");
-  if (glass::Button("Add Spawn", glass::kCreate)) {
-    const auto taken = [this](const std::string& name) { return std::any_of(document_.edits.begin(), document_.edits.end(), [&name](const content::MapEditEntry& edit) { return Same(edit.name, name); }); };
-    document_.edits.push_back({.name = FreeName(kNewEditName, taken), .spawn = spawnable_.empty() ? std::string() : spawnable_.front()});
-  }
-  ImGui::SetItemTooltip("An avatar of one of the classes the mod may spawn, placed in the world");
+  entries_.DrawList(document_.edits, path_, InWorld());
   ImGui::EndChild();
   // The world shows the edits as they are here, saved or not.
   content::PreviewMapEdit(path_, document_);
-  if (!world_.held()) Remember();
-}
-
-void MapEditEditor::DrawWorldTools() {
-  const ModInfo* mod = Mod();
-  std::string reason;
-  if (!content::HasWorldView()) reason = "The game gives no view of its world to edit in";
-  else if (document_.world.empty() || !Same(content::CurrentWorld(), document_.world)) reason = "The game isn't in " + (document_.world.empty() ? std::string("its world") : document_.world) + " now";
-  else if (!mod || !mod->enabled) reason = "The mod is off, so its edits aren't in the world";
-  const bool has_selected = std::any_of(document_.edits.begin(), document_.edits.end(), [this](const content::MapEditEntry& edit) { return edit.name == selected_; });
-  world_.DrawToolbar(reason.empty(), reason, has_selected);
-  if (!world_.placing()) return;
-  // What Place makes: a spawn of one of the classes the mod may use, or one of the game's kinds with a place, at first
-  // the selected edit's.
-  std::vector<std::string> placeable = spawnable_;
-  for (const std::string& path : content::MapEditKindPaths()) {
-    if (const auto kind = content::FindMapEditKind(path); kind && kind->transform) placeable.push_back(path);
-  }
-  if (place_class_.empty() || std::none_of(placeable.begin(), placeable.end(), [this](const std::string& path) { return Same(path, place_class_); })) {
-    const auto chosen = std::find_if(document_.edits.begin(), document_.edits.end(), [this](const content::MapEditEntry& edit) { return edit.name == selected_; });
-    const std::string from_selected = chosen == document_.edits.end() ? std::string() : chosen->kind == content::kSpawnEdit ? chosen->spawn : chosen->kind;
-    place_class_ = !from_selected.empty() ? from_selected : placeable.empty() ? std::string() : placeable.front();
-  }
-  ImGui::AlignTextToFramePadding();
-  ImGui::TextUnformatted("Places");
-  ImGui::SameLine();
-  ImGui::SetNextItemWidth(ImGui::GetFontSize() * kNameColumn * 1.5f);
-  PathCombo("##place_class", place_class_.empty() ? "Pick a class or kind" : place_class_.c_str(), place_class_, placeable, nullptr);
-  ImGui::SetItemTooltip("What a click in the world makes: a spawn of an avatar class, or one of the game's kinds of edit, which changes what's nearest");
-}
-
-void MapEditEditor::DrawInWorld() {
-  const std::string before = selected_;
-  const MapEditWorld::Result result = world_.Draw(document_.edits, selected_, ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows));
-  const auto taken = [this](const std::string& name) { return std::any_of(document_.edits.begin(), document_.edits.end(), [&name](const content::MapEditEntry& edit) { return Same(edit.name, name); }); };
-  if (result.place_at && !place_class_.empty()) {
-    // A kind of the game's, or else a class to spawn.
-    const bool kind = content::FindMapEditKind(place_class_) != nullptr;
-    content::MapEditEntry edit{.name = FreeName(std::string(content::NameOf(place_class_)), taken), .kind = kind ? place_class_ : std::string(content::kSpawnEdit), .spawn = kind ? std::string() : place_class_};
-    for (int i = 0; i < 3; ++i) edit.transform.position[i] = std::round((*result.place_at)[i] * 10000.0) / 10000.0 + 0.0;
-    document_.edits.push_back(std::move(edit));
-    selected_ = document_.edits.back().name;
-  }
-  const auto chosen = std::find_if(document_.edits.begin(), document_.edits.end(), [this](const content::MapEditEntry& edit) { return edit.name == selected_; });
-  if (result.duplicate && chosen != document_.edits.end()) {
-    // A copy beside it, a step along the world's x, so it's seen apart.
-    content::MapEditEntry copy = *chosen;
-    copy.name = FreeName(chosen->name, taken);
-    copy.transform.position[0] += kDuplicateOffset;
-    selected_ = copy.name;
-    document_.edits.insert(chosen + 1, std::move(copy));
-  } else if (result.remove && chosen != document_.edits.end()) {
-    document_.edits.erase(chosen);
-    selected_.clear();
-  }
-  // Picked in the world (a marker clicked, a spawn placed): its node is shown.
-  if (selected_ != before) reveal_ = true;
+  if (!entries_.held()) Remember();
 }
 
 void MapEditEditor::DrawWorld() {
@@ -1725,105 +1595,12 @@ void MapEditEditor::DrawWorld() {
   widgets::InputStringMultiline("##help", document_.help, ImVec2(-FLT_MIN, ImGui::GetTextLineHeight() * 2.0f));
   ImGui::EndTable();
   const ModInfo* mod = Mod();
-  if (Same(content::CurrentWorld(), document_.world) && !document_.world.empty()) {
+  if (InWorld()) {
     if (mod && mod->enabled) ImGui::TextDisabled("The game is in %s: what you change shows there as you change it.", document_.world.c_str());
     else ImGui::TextDisabled("The game is in %s, but this mod is off, so its edits aren't made.", document_.world.c_str());
   } else if (!document_.world.empty()) {
     ImGui::TextDisabled("Its edits are made when the game enters %s.", document_.world.c_str());
   }
-}
-
-RowAction MapEditEditor::DrawEdit(content::MapEditEntry& edit, size_t index, size_t count) {
-  const bool spawn = edit.kind == content::kSpawnEdit;
-  const std::shared_ptr<const content::MapEditKind> kind = spawn ? nullptr : content::FindMapEditKind(edit.kind);
-  const std::string label = spawn ? edit.name + " (spawns " + (edit.spawn.empty() ? std::string("nothing") : edit.spawn) + ")" : edit.name + " (" + edit.kind + ")";
-  const bool is_selected = edit.name == selected_;
-  if (is_selected && reveal_) ImGui::SetNextItemOpen(true);
-  const bool open = ImGui::TreeNodeEx("##edit", ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_AllowOverlap | ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_OpenOnDoubleClick | (is_selected ? ImGuiTreeNodeFlags_Selected : 0), "%s", label.c_str());
-  if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen()) selected_ = edit.name;
-  if (is_selected && reveal_) {
-    ImGui::SetScrollHereY();
-    reveal_ = false;
-  }
-  if (kind && !kind->help.empty()) ImGui::SetItemTooltip("%s", kind->help.c_str());
-  ImGui::SameLine();
-  const RowAction action = RowButtons(index, count);
-  // What the world made of it, while the game is in it.
-  if (Same(content::CurrentWorld(), document_.world)) {
-    if (const std::string problem = content::MapEditProblem(path_, edit.name); !problem.empty()) {
-      ImGui::PushTextWrapPos(0.0f);
-      ImGui::TextColored(widgets::kErrorColor, "In the world: %s", problem.c_str());
-      ImGui::PopTextWrapPos();
-    }
-  }
-  if (!open) return action;
-  if (BeginLabelTable("##fields")) {
-    LabelRow("Name");
-    widgets::InputString("##name", edit.name);
-    LabelRow("Kind");
-    ImGui::SetNextItemWidth(-FLT_MIN);
-    if (ImGui::BeginCombo("##kind", edit.kind.c_str())) {
-      std::vector<std::string> kinds{std::string(content::kSpawnEdit)};
-      for (const std::string& path : content::MapEditKindPaths()) kinds.push_back(path);
-      for (const std::string& path : kinds) {
-        if (ImGui::Selectable(path.c_str(), Same(path, edit.kind)) && !Same(path, edit.kind)) {
-          // Another kind's values would only be problems.
-          edit.kind = path;
-          edit.values = nlohmann::json::object();
-        }
-      }
-      ImGui::EndCombo();
-    }
-    ImGui::SetItemTooltip("Spawn places an avatar of a class; the game's own kinds change what's there already");
-    if (spawn) {
-      LabelRow("Class");
-      PathCombo("##class", edit.spawn.empty() ? "Pick a class" : edit.spawn.c_str(), edit.spawn, spawnable_, nullptr);
-      ImGui::SetItemTooltip("The avatar class it spawns: one the mod may use, with a backing");
-    }
-    if (spawn || (kind && kind->transform)) {
-      LabelRow("Position");
-      ImGui::DragScalarN("##position", ImGuiDataType_Double, edit.transform.position.data(), 3, kTransformDragSpeed);
-      ImGui::SetItemTooltip("Where it is in the world, in the game's units and axes, y up");
-      LabelRow("Rotation");
-      ImGui::DragScalarN("##rotation", ImGuiDataType_Double, edit.transform.rotation.data(), 3, 1.0f);
-      ImGui::SetItemTooltip("Pitch, yaw and roll, in degrees");
-      LabelRow("Scale");
-      ImGui::DragScalarN("##scale", ImGuiDataType_Double, edit.transform.scale.data(), 3, kTransformDragSpeed);
-    }
-    ImGui::EndTable();
-  }
-  DrawValues(edit, DeclaredFor(edit));
-  ImGui::TreePop();
-  return action;
-}
-
-// Each property with the value this edit gives it, in blue with a reset when it sets one: a spawn's set on its avatar
-// alone, over its class's; a kind's over the kind's default.
-void MapEditEditor::DrawValues(content::MapEditEntry& edit, const std::vector<Property>& declared) {
-  if (declared.empty() || !ImGui::BeginTable("##values", 3, ImGuiTableFlags_SizingFixedFit)) return;
-  ImGui::TableSetupColumn("##name", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * kNameColumn);
-  ImGui::TableSetupColumn("##value", ImGuiTableColumnFlags_WidthStretch);
-  ImGui::TableSetupColumn("##reset", ImGuiTableColumnFlags_WidthFixed);
-  for (const Property& property : declared) {
-    ImGui::PushID(property.name.c_str());
-    const std::string key = KeyOf(edit.values, property.name);
-    nlohmann::json value = key.empty() ? property.value : edit.values[key];
-    ImGui::TableNextRow();
-    ImGui::TableNextColumn();
-    ImGui::AlignTextToFramePadding();
-    if (key.empty()) ImGui::TextUnformatted(property.name.c_str());
-    else ImGui::TextColored(kOverriddenColor, "%s", property.name.c_str());
-    ImGui::SetItemTooltip("%s%s%s, %s", property.help.c_str(), property.help.empty() ? "" : "\n", content::Describe(property.type).c_str(), key.empty() ? (edit.kind == content::kSpawnEdit ? "as its class has it" : "the default") : "set here");
-    ImGui::TableNextColumn();
-    if (ValueField("##value", property.type, value, host_.Types(), choices_)) edit.values[key.empty() ? property.name : key] = value;
-    ImGui::TableNextColumn();
-    ImGui::BeginDisabled(key.empty());
-    if (glass::SmallButton("Reset")) edit.values.erase(key);
-    ImGui::EndDisabled();
-    ImGui::SetItemTooltip(edit.kind == content::kSpawnEdit ? "Back to its class's value" : "Back to the default");
-    ImGui::PopID();
-  }
-  ImGui::EndTable();
 }
 
 std::vector<EditorProblem> MapEditEditor::Problems() {
@@ -1832,37 +1609,7 @@ std::vector<EditorProblem> MapEditEditor::Problems() {
   if (!mod) return problems;
   if (document_.world.empty()) problems.push_back({"It changes no world: pick one"});
   else if (!content::HasWorld(document_.world)) problems.push_back({"The game has no world " + document_.world});
-  std::vector<std::string> names;
-  for (size_t i = 0; i < document_.edits.size(); ++i) {
-    content::MapEditEntry& edit = document_.edits[i];
-    const std::string what = "Edit " + (edit.name.empty() ? std::to_string(i + 1) : edit.name);
-    if (std::string why; !content::ValidName(edit.name, &why)) problems.push_back({what + ": " + why});
-    if (std::any_of(names.begin(), names.end(), [&edit](const std::string& name) { return Same(name, edit.name); })) problems.push_back({what + ": the name is taken by an edit above it"});
-    names.push_back(edit.name);
-    if (edit.kind == content::kSpawnEdit) {
-      if (edit.spawn.empty()) {
-        problems.push_back({what + ": it spawns no class"});
-        continue;
-      }
-      if (!content::FindClass(edit.spawn) && content::ClassChain(host_.model().mods(), edit.spawn).empty()) problems.push_back({what + ": there's no class " + edit.spawn});
-      else if (std::none_of(spawnable_.begin(), spawnable_.end(), [&edit](const std::string& path) { return Same(path, edit.spawn); })) problems.push_back({what + ": " + edit.spawn + " isn't an avatar class (nothing gives it a backing), or it's a mod's this one doesn't depend on"});
-      if (auto problem = DependencyProblem(host_, *mod, edit.spawn, what + "'s class")) problems.push_back(std::move(*problem));
-    } else if (!content::FindMapEditKind(edit.kind)) {
-      problems.push_back({what + ": the game has no kind of edit " + edit.kind});
-      continue;
-    }
-    // Values for properties it has, each of their types.
-    const std::vector<Property> declared = DeclaredFor(edit);
-    for (const auto& [name, value] : edit.values.items()) {
-      const auto found = std::find_if(declared.begin(), declared.end(), [&name](const Property& property) { return Same(property.name, name); });
-      if (found == declared.end()) {
-        problems.push_back({what + " sets " + name + ", which it has no property of", "Remove it", [&edit, key = name] { edit.values.erase(key); }});
-        continue;
-      }
-      nlohmann::json kept;
-      if (std::string why; !content::FitValue(host_.Types(), found->type, value, &kept, &why)) problems.push_back({what + ", " + name + ": " + why});
-    }
-  }
+  entries_.Problems(document_.edits, *mod, problems);
   return problems;
 }
 
@@ -2328,7 +2075,8 @@ bool AssetEditor::Draw() {
     focus_ = false;
   }
   bool open = true;
-  const std::string title = Title() + (dirty() ? " *" : "") + "###asset:" + path_;
+  const char* docked = full_editor::On() ? DockedId() : nullptr;
+  const std::string title = (docked ? DockedTitle() : Title()) + (dirty() ? " *" : "") + "###" + (docked ? std::string(docked) : "asset:" + path_);
   std::optional<glass::Theme> theme;
   if (HoldsCanvas()) theme.emplace();
   const ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse | (HoldsCanvas() ? ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse : ImGuiWindowFlags_None);
@@ -2363,6 +2111,8 @@ bool AssetEditor::Draw() {
     }
   }
   ImGui::End();
+  if (docked) full_editor::Drew(docked);
+  DrawBeside();
   if (!open) RequestClose();
   return !closed_;
 }

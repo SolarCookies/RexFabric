@@ -1,13 +1,16 @@
 #include "map_edit_world.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
+#include <map>
 
 #include <imgui_internal.h>
 
 #include "../content/components.h"
 #include "../content/map_edits.h"
 #include "../content/world_view.h"
+#include "full_editor.h"
 #include "glass.h"
 #include "imguizmo.h"
 
@@ -20,6 +23,8 @@ using Point = std::array<double, 3>;
 constexpr float kGizmoSize = 0.12f;  // of the picture's height, in clip space
 constexpr float kMarkerRadius = 6.0f;
 constexpr float kPickRadius = 11.0f;
+// How far the camera turns for each pixel the pointer moves while flying.
+constexpr double kFlyDegreesPerPixel = 0.15;
 constexpr float kCrossSize = 12.0f;
 constexpr ImU32 kMarker = IM_COL32(255, 170, 60, 235);
 constexpr ImU32 kSelectedMarker = IM_COL32(255, 235, 120, 255);
@@ -116,6 +121,11 @@ double Tidy(double value) {
   return tidy == 0.0 ? 0.0 : tidy;
 }
 
+// Paths are the same whatever their case.
+bool SamePath(std::string_view a, std::string_view b) {
+  return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) { return std::tolower(static_cast<unsigned char>(x)) == std::tolower(static_cast<unsigned char>(y)); });
+}
+
 void Label(ImDrawList* draw, const ImVec2& at, ImU32 colour, const std::string& text) {
   draw->AddText(ImVec2(at.x + 1.0f, at.y + 1.0f), kTextShadow, text.c_str());
   draw->AddText(at, colour, text.c_str());
@@ -160,6 +170,9 @@ void MapEditWorld::DrawToolbar(bool available, const std::string& reason, bool h
 
 void MapEditWorld::Stop() {
   placing_ = false;
+  flying_ = false;
+  if (flown_) content::LandWorldCamera();
+  flown_ = false;
   held_ = false;
   drop_wanted_ = false;
   drop_ray_.reset();
@@ -169,7 +182,18 @@ void MapEditWorld::Stop() {
   aimed_ = false;
 }
 
-MapEditWorld::Result MapEditWorld::Draw(std::vector<content::MapEditEntry>& edits, std::string& selected, bool editor_focused) {
+void MapEditWorld::Fly(const ImGuiIO& io) {
+  const auto axis = [](ImGuiKey plus, ImGuiKey minus) { return (ImGui::IsKeyDown(plus) ? 1.0 : 0.0) - (ImGui::IsKeyDown(minus) ? 1.0 : 0.0); };
+  content::WorldFly fly;
+  fly.look_right = io.MouseDelta.x * kFlyDegreesPerPixel;
+  fly.look_up = -io.MouseDelta.y * kFlyDegreesPerPixel;
+  fly.move = {axis(ImGuiKey_D, ImGuiKey_A), axis(ImGuiKey_E, ImGuiKey_Q), axis(ImGuiKey_W, ImGuiKey_S)};
+  fly.fast = io.KeyShift;
+  fly.seconds = io.DeltaTime;
+  content::FlyWorldCamera(fly);
+}
+
+MapEditWorld::Result MapEditWorld::Draw(std::vector<content::MapEditEntry>& edits, const std::string& path, std::string& selected, bool editor_focused) {
   Result result;
   // A move let go last frame ends on the ground, when that's wanted.
   if (ground_ && held_ && tool_ == Tool::kMove) drop_wanted_ = !ImGuizmo::IsUsing();
@@ -180,22 +204,32 @@ MapEditWorld::Result MapEditWorld::Draw(std::vector<content::MapEditEntry>& edit
   BeginGizmoFrame();
 
   ImGuiIO& io = ImGui::GetIO();
-  if (editor_focused && !io.WantTextInput) {
+  // The picture: full editor mode's Viewport, where the pointer is over the picture while it's over the Viewport, or
+  // the whole screen, where any window under the pointer has the mouse.
+  const std::optional<full_editor::Picture> viewport = full_editor::ViewportPicture();
+  const ImGuiViewport* screen = ImGui::GetMainViewport();
+  const ImVec2 origin = viewport ? viewport->origin : screen->Pos;
+  const ImVec2 size = viewport ? viewport->size : screen->Size;
+  const bool over_ui = viewport ? !viewport->hovered : ImGui::IsWindowHovered(ImGuiHoveredFlags_AnyWindow);
+  // Flying: the right mouse pressed over the picture (not while placing, where it stops placing) and held.
+  if (ImGui::IsMouseClicked(ImGuiMouseButton_Right) && !placing_ && !over_ui) flying_ = content::CanFlyWorldCamera();
+  if (!ImGui::IsMouseDown(ImGuiMouseButton_Right)) flying_ = false;
+  if (flying_) {
+    Fly(io);
+    flown_ = true;
+  }
+  if (editor_focused && !io.WantTextInput && !flying_) {
     if (ImGui::IsKeyPressed(ImGuiKey_W, false)) tool_ = Tool::kMove;
     if (ImGui::IsKeyPressed(ImGuiKey_E, false)) tool_ = Tool::kTurn;
     if (ImGui::IsKeyPressed(ImGuiKey_R, false)) tool_ = Tool::kScale;
   }
   if (placing_ && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) placing_ = false;
   // The selected edit removed or copied: with the editor's keyboard, or with the pointer over the world.
-  if (!io.WantTextInput && (editor_focused || !ImGui::IsWindowHovered(ImGuiHoveredFlags_AnyWindow))) {
+  if (!io.WantTextInput && !flying_ && (editor_focused || !over_ui)) {
     if (ImGui::IsKeyPressed(ImGuiKey_Delete, false)) result.remove = true;
     if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_D, false)) result.duplicate = true;
   }
 
-  // The picture is the whole of the main viewport. Another window under the pointer has the mouse.
-  const ImGuiViewport* screen = ImGui::GetMainViewport();
-  const ImVec2 origin = screen->Pos, size = screen->Size;
-  const bool over_ui = ImGui::IsWindowHovered(ImGuiHoveredFlags_AnyWindow);
   const ImVec2 mouse = io.MousePos;
 
   // The rays: the pointer's, and a drop's while it's wanted.
@@ -229,7 +263,7 @@ MapEditWorld::Result MapEditWorld::Draw(std::vector<content::MapEditEntry>& edit
   }
   if (!pointer) under_pointer_.reset();
 
-  // The overlay: the whole picture, behind every window, taking no input of its own.
+  // The overlay: over the picture, behind every window, taking no input of its own.
   ImGui::SetNextWindowPos(origin);
   ImGui::SetNextWindowSize(size);
   ImGui::Begin("##map_edit_world", nullptr, kOverlayFlags);
@@ -237,10 +271,23 @@ MapEditWorld::Result MapEditWorld::Draw(std::vector<content::MapEditEntry>& edit
   ImDrawList* draw = ImGui::GetWindowDrawList();
   const Matrix view_projection = Multiply(camera->view, camera->projection);
 
-  // The markers.
+  // A pick the game answered: the edit whose shape a click met, or nothing (the selection cleared), for these edits.
+  if (const std::optional<content::PickedEdit> picked = content::TakePicked(); picked && (picked->path.empty() || SamePath(picked->path, path))) selected = picked->name;
+
+  // The markers: the edits shown as points (a spawn, or a kind without a shape to click), and the selected one.
+  std::map<std::string, bool> point_kinds;
+  const auto shown_as_point = [&point_kinds](const content::MapEditEntry& edit) {
+    if (edit.kind == content::kSpawnEdit) return true;
+    auto [at, made] = point_kinds.emplace(edit.kind, true);
+    if (made) {
+      const std::shared_ptr<const content::MapEditKind> kind = content::FindMapEditKind(edit.kind);
+      at->second = !kind || kind->point;
+    }
+    return at->second;
+  };
   const content::MapEditEntry* under_mouse = nullptr;
   for (const content::MapEditEntry& edit : edits) {
-    if (!HasPlace(edit)) continue;
+    if (!HasPlace(edit) || (edit.name != selected && !shown_as_point(edit))) continue;
     const std::optional<ImVec2> at = Project(edit.transform.position, view_projection, origin, size);
     if (!at) continue;
     const float dx = mouse.x - at->x, dy = mouse.y - at->y;
@@ -307,9 +354,14 @@ MapEditWorld::Result MapEditWorld::Draw(std::vector<content::MapEditEntry>& edit
     const std::string what = under_mouse->kind == content::kSpawnEdit ? "spawns " + under_mouse->spawn : under_mouse->kind;
     ImGui::SetTooltip("%s: %s", under_mouse->name.c_str(), what.c_str());
     if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) selected = under_mouse->name;
+  } else if (pointer && !over_gizmo && !flying_ && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+    // A click on the picture where no point is: the game finds the edit whose shape it meets, if any.
+    content::PickInWorld(*pointer);
   }
   // The game keeps the mouse unless the overlay uses it: from the next frame, before the click that follows the hover.
-  if (wants_mouse && !over_ui) ImGui::SetNextFrameWantCaptureMouse(true);
+  // Flying, the keys are the camera's too.
+  if ((wants_mouse || flying_) && !over_ui) ImGui::SetNextFrameWantCaptureMouse(true);
+  if (flying_) ImGui::SetNextFrameWantCaptureKeyboard(true);
   ImGui::End();
   return result;
 }

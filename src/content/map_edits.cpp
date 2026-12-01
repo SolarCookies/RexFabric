@@ -40,11 +40,12 @@ bool ValidPath(std::string_view path, std::string* why) {
 // How many worlds deep a mod's world may be built on others: past this a chain is taken for a loop.
 constexpr size_t kDeepestWorld = 8;
 
-// A loaded mod's world: the world it's built on.
+// A loaded mod's world: the world it's built on, or the one it's made from as a level of its own.
 struct ModWorld {
   std::string mod;
   std::string path;
   std::string base;
+  std::string template_world;
   std::string help;
 };
 
@@ -77,6 +78,7 @@ struct Registry {
   // What went wrong the last time each edit was made, by its map edit's path and its name, in lower case.
   std::map<std::string, std::string> problems;
   bool previewed = false;  // a preview changed since the last apply
+  uint64_t revision = 0;  // counts each change to what's loaded or previewed (MapEditsRevision)
   // As the game says.
   std::string world;
   uint64_t visit = 0;  // goes up with each new visit
@@ -85,6 +87,10 @@ struct Registry {
   uint64_t applied_visit = 0;
   std::vector<Made> made;
   Clock::time_point retry_at;
+  WorldTravelDecl travel;
+  // A click's ray waiting for the game's tick, and the answer waiting for the editor.
+  std::optional<WorldRay> pick;
+  std::optional<PickedEdit> picked;
 };
 
 Registry& Get() {
@@ -173,9 +179,10 @@ void Make(const Loaded& from, const MapEditEntry& edit, std::string_view world, 
 
 // Brings what was made as `made.entry` to `edit` where it can without making it again: a spawn moved and its values
 // set, a game kind's edit moved when only its place changed and the kind can move it. False when it must be made
-// again: another kind or class, a value a spawn no longer sets (its class's is wanted back), or what won't take the
-// change.
-bool Update(Made& made, const MapEditEntry& edit) {
+// again: another kind or class, a value a spawn no longer sets (its class's is wanted back), what won't take the
+// change, or a spawn when `respawn` (the content was loaded again, so its class may have changed).
+bool Update(Made& made, const MapEditEntry& edit, bool respawn) {
+  if (respawn && made.avatar != 0) return false;
   if (made.entry == edit) return true;
   if (made.kind && made.kind->move && edit.kind == made.entry.kind) {
     MapEditEntry moved = made.entry;
@@ -212,8 +219,23 @@ std::vector<std::string> WorldChain(const Registry& registry, std::string_view w
   while (!at.empty() && chain.size() < kDeepestWorld && std::none_of(chain.begin(), chain.end(), [&at](const std::string& seen) { return Same(seen, at); })) {
     chain.push_back(at);
     const auto found = std::find_if(registry.mod_worlds.begin(), registry.mod_worlds.end(), [&at](const ModWorld& known) { return Same(known.path, at); });
-    at = found != registry.mod_worlds.end() ? found->base : std::string();
+    at = found == registry.mod_worlds.end() ? std::string() : found->template_world.empty() ? found->base : found->template_world;
   }
+  return chain;
+}
+
+// A loaded mod's world made from a template, or null.
+const ModWorld* TemplateWorld(const Registry& registry, std::string_view path) {
+  const auto found = std::find_if(registry.mod_worlds.begin(), registry.mod_worlds.end(), [path](const ModWorld& known) { return Same(known.path, path); });
+  return found != registry.mod_worlds.end() && !found->template_world.empty() ? &*found : nullptr;
+}
+
+// The worlds whose map edits are made in `world`: its chain, cut after the first world made from a template, whose
+// template's edits (and those of the worlds below) aren't made in it.
+std::vector<std::string> EditChain(const Registry& registry, std::string_view world) {
+  std::vector<std::string> chain = WorldChain(registry, world);
+  const auto made = std::find_if(chain.begin(), chain.end(), [&registry](const std::string& at) { return TemplateWorld(registry, at) != nullptr; });
+  if (made != chain.end()) chain.erase(made + 1, chain.end());
   return chain;
 }
 
@@ -223,8 +245,8 @@ bool InChain(const std::vector<std::string>& chain, std::string_view edited) {
 }
 
 // The world's edits as `loaded` has them now, from what was made: each kept, changed or made again by its map edit and
-// name, those no longer there undone, the new ones made.
-void Sync(const std::vector<Loaded>& loaded, std::string_view world, const std::vector<std::string>& chain, std::vector<Made>& made) {
+// name, those no longer there undone, the new ones made; every spawn made again when `respawn`.
+void Sync(const std::vector<Loaded>& loaded, std::string_view world, const std::vector<std::string>& chain, std::vector<Made>& made, bool respawn) {
   std::vector<Made> kept;
   for (const Loaded& from : loaded) {
     if (!InChain(chain, from.asset.world)) continue;
@@ -233,7 +255,7 @@ void Sync(const std::vector<Loaded>& loaded, std::string_view world, const std::
       if (old != made.end()) {
         Made moved = std::move(*old);
         made.erase(old);
-        if (Update(moved, edit)) {
+        if (Update(moved, edit, respawn)) {
           kept.push_back(std::move(moved));
           continue;
         }
@@ -283,7 +305,7 @@ bool DeclareMapEditKind(MapEditKindDecl decl) {
     RF_ERROR("content: the game's kind of map edit {} has no apply", decl.path);
     return false;
   }
-  auto kind = std::make_shared<MapEditKind>(MapEditKind{.path = std::move(decl.path), .help = std::move(decl.help), .transform = decl.transform, .apply = std::move(decl.apply), .undo = std::move(decl.undo), .move = std::move(decl.move)});
+  auto kind = std::make_shared<MapEditKind>(MapEditKind{.path = std::move(decl.path), .help = std::move(decl.help), .transform = decl.transform, .apply = std::move(decl.apply), .undo = std::move(decl.undo), .move = std::move(decl.move), .point = decl.point, .hit = std::move(decl.hit)});
   for (PropertyDecl& property : decl.properties) kind->properties.push_back({.name = std::move(property.name), .type = std::move(property.type), .value = ToJson(property.value), .help = std::move(property.help)});
   const auto anything = [](std::string_view, std::string*) { return true; };
   if (!CheckDeclared(kind->properties, LoadedTypes(), anything, &why)) {
@@ -354,6 +376,124 @@ std::string GameWorldOf(std::string_view path) {
   return game ? last : std::string();
 }
 
+std::string TemplateOf(std::string_view path) {
+  Registry& registry = Get();
+  std::lock_guard lock(registry.mutex);
+  for (const std::string& at : WorldChain(registry, path)) {
+    if (const ModWorld* made = TemplateWorld(registry, at)) return made->template_world;
+  }
+  return {};
+}
+
+void DeclareWorldTravel(WorldTravelDecl decl) {
+  Registry& registry = Get();
+  std::lock_guard lock(registry.mutex);
+  registry.travel = std::move(decl);
+}
+
+bool CanEnterWorlds() {
+  Registry& registry = Get();
+  std::lock_guard lock(registry.mutex);
+  return static_cast<bool>(registry.travel.enter);
+}
+
+void EnterWorld(std::string_view path, bool editing) {
+  std::function<void(std::string_view, bool)> enter;
+  {
+    Registry& registry = Get();
+    std::lock_guard lock(registry.mutex);
+    enter = registry.travel.enter;
+  }
+  if (enter) enter(path, editing);
+}
+
+bool CanSimulateWorlds() {
+  Registry& registry = Get();
+  std::lock_guard lock(registry.mutex);
+  return static_cast<bool>(registry.travel.simulate);
+}
+
+void SimulateWorld(bool running) {
+  std::function<void(bool)> simulate;
+  {
+    Registry& registry = Get();
+    std::lock_guard lock(registry.mutex);
+    simulate = registry.travel.simulate;
+  }
+  if (simulate) simulate(running);
+}
+
+std::vector<WorldObject> TemplateObjects(std::string_view template_world) {
+  std::function<std::vector<WorldObject>(std::string_view)> objects;
+  {
+    Registry& registry = Get();
+    std::lock_guard lock(registry.mutex);
+    objects = registry.travel.template_objects;
+  }
+  return objects ? objects(template_world) : std::vector<WorldObject>{};
+}
+
+void LeaveWorld() {
+  std::function<void()> leave;
+  {
+    Registry& registry = Get();
+    std::lock_guard lock(registry.mutex);
+    leave = registry.travel.leave;
+  }
+  if (leave) leave();
+}
+
+std::vector<std::string> TemplateWorlds() {
+  Registry& registry = Get();
+  std::lock_guard lock(registry.mutex);
+  std::vector<std::string> paths;
+  for (const ModWorld& world : registry.mod_worlds) {
+    if (!world.template_world.empty()) paths.push_back(world.path);
+  }
+  return paths;
+}
+
+std::vector<WorldObject> WorldObjects(std::string_view world) {
+  Registry& registry = Get();
+  std::lock_guard lock(registry.mutex);
+  if (TemplateWorld(registry, world) == nullptr) return {};
+  // The world's own objects are the map edit of the world's path that edits it (LoadMapEdits), previewed or loaded.
+  const auto own = std::find_if(registry.loaded.begin(), registry.loaded.end(), [world](const Loaded& from) { return Same(from.path, world) && Same(from.asset.world, world); });
+  if (own == registry.loaded.end()) return {};
+  const auto preview = registry.previews.find(Lower(world));
+  const MapEditAsset& asset = preview != registry.previews.end() ? preview->second : own->asset;
+  std::vector<WorldObject> objects;
+  for (const MapEditEntry& entry : asset.edits) objects.push_back({.name = entry.name, .kind = entry.kind, .spawn = entry.spawn, .transform = entry.transform, .values = entry.values.dump()});
+  return objects;
+}
+
+std::vector<OwnedKind> WorldOwnedKinds(std::string_view world) {
+  Registry& registry = Get();
+  std::lock_guard lock(registry.mutex);
+  if (TemplateWorld(registry, world) == nullptr) return {};
+  const auto own = std::find_if(registry.loaded.begin(), registry.loaded.end(), [world](const Loaded& from) { return Same(from.path, world) && Same(from.asset.world, world); });
+  if (own == registry.loaded.end()) return {};
+  const auto preview = registry.previews.find(Lower(world));
+  const MapEditAsset& asset = preview != registry.previews.end() ? preview->second : own->asset;
+  std::vector<OwnedKind> kinds;
+  const auto add = [&kinds](const std::string& kind) -> OwnedKind& {
+    auto found = std::find_if(kinds.begin(), kinds.end(), [&kind](const OwnedKind& known) { return Same(known.kind, kind); });
+    if (found == kinds.end()) found = kinds.insert(kinds.end(), {.kind = kind});
+    return *found;
+  };
+  for (const std::string& kind : asset.owns) add(kind);
+  for (const MapEditEntry& entry : asset.edits) {
+    if (entry.kind != kSpawnEdit) ++add(entry.kind).objects;
+  }
+  return kinds;
+}
+
+uint64_t MapEditsRevision() {
+  Registry& registry = Get();
+  std::lock_guard lock(registry.mutex);
+  return registry.revision;
+}
+
 std::string CurrentWorld() {
   Registry& registry = Get();
   std::lock_guard lock(registry.mutex);
@@ -363,6 +503,7 @@ std::string CurrentWorld() {
 void LoadMapEdits(const std::vector<ModInfo>& mods) {
   // The worlds first, so a map edit of one is known.
   std::vector<ModWorld> worlds;
+  std::vector<Loaded> objects;
   for (const ModInfo& mod : mods) {
     for (const AssetInfo& info : ScanContent(mod).assets) {
       if (info.kind != AssetKind::kWorld) continue;
@@ -372,7 +513,9 @@ void LoadMapEdits(const std::vector<ModInfo>& mods) {
         RF_WARN("content: [{}] {}: {}", mod.folder, info.path, error);
         continue;
       }
-      worlds.push_back({.mod = mod.folder, .path = info.path, .base = asset->base, .help = asset->help});
+      worlds.push_back({.mod = mod.folder, .path = info.path, .base = asset->base, .template_world = asset->template_world, .help = asset->help});
+      // A template world's own objects are its first map edit, made before the mods' edits of it.
+      if (!asset->template_world.empty()) objects.push_back({mod.folder, info.path, MapEditAsset{.world = info.path, .edits = std::move(asset->objects), .owns = std::move(asset->owns)}});
     }
   }
   {
@@ -382,10 +525,10 @@ void LoadMapEdits(const std::vector<ModInfo>& mods) {
     for (const ModWorld& world : registry.mod_worlds) {
       const std::vector<std::string> chain = WorldChain(registry, world.path);
       const bool reaches_game = !chain.empty() && std::any_of(registry.worlds.begin(), registry.worlds.end(), [&chain](const WorldDecl& known) { return Same(known.path, chain.back()); });
-      if (!reaches_game) RF_WARN("content: [{}] {}: it isn't built on one of the game's worlds (its base is \"{}\")", world.mod, world.path, world.base);
+      if (!reaches_game) RF_WARN("content: [{}] {}: it isn't built on or made from one of the game's worlds (\"{}\")", world.mod, world.path, world.template_world.empty() ? world.base : world.template_world);
     }
   }
-  std::vector<Loaded> loaded;
+  std::vector<Loaded> loaded = std::move(objects);
   for (const ModInfo& mod : mods) {
     for (const AssetInfo& info : ScanContent(mod).assets) {
       if (info.kind != AssetKind::kMapEdit) continue;
@@ -404,6 +547,7 @@ void LoadMapEdits(const std::vector<ModInfo>& mods) {
   RF_INFO("content: {} map edits", loaded.size());
   registry.loaded = std::move(loaded);
   registry.reload = true;
+  ++registry.revision;
 }
 
 void PreviewMapEdit(std::string_view path, const MapEditAsset& asset) {
@@ -413,6 +557,7 @@ void PreviewMapEdit(std::string_view path, const MapEditAsset& asset) {
   if (preview == asset) return;
   preview = asset;
   registry.previewed = true;
+  ++registry.revision;
 }
 
 std::string MapEditProblem(std::string_view path, std::string_view edit) {
@@ -425,21 +570,83 @@ std::string MapEditProblem(std::string_view path, std::string_view edit) {
 void EndPreview(std::string_view path) {
   Registry& registry = Get();
   std::lock_guard lock(registry.mutex);
-  if (registry.previews.erase(Lower(path)) != 0) registry.previewed = true;
+  if (registry.previews.erase(Lower(path)) != 0) {
+    registry.previewed = true;
+    ++registry.revision;
+  }
 }
 
+void PickInWorld(const WorldRay& ray) {
+  Registry& registry = Get();
+  std::lock_guard lock(registry.mutex);
+  registry.pick = ray;
+  registry.picked.reset();
+}
+
+std::optional<PickedEdit> TakePicked() {
+  Registry& registry = Get();
+  std::lock_guard lock(registry.mutex);
+  std::optional<PickedEdit> picked = std::move(registry.picked);
+  registry.picked.reset();
+  return picked;
+}
+
+namespace {
+
+// A click's ray against what the kinds made, on the game's thread: the nearest edit it meets.
+void ServePick() {
+  Registry& registry = Get();
+  WorldRay ray;
+  struct Shaped {
+    std::shared_ptr<const MapEditKind> kind;
+    uint64_t handle = 0;
+    std::string path;
+    std::string name;
+  };
+  std::vector<Shaped> shaped;
+  {
+    std::lock_guard lock(registry.mutex);
+    if (!registry.pick) return;
+    ray = *registry.pick;
+    registry.pick.reset();
+    for (const Made& made : registry.made) {
+      if (made.kind && made.kind->hit) shaped.push_back({made.kind, made.handle, made.path, made.entry.name});
+    }
+  }
+  PickedEdit picked;
+  std::optional<double> nearest;
+  for (const Shaped& each : shaped) {
+    std::optional<double> t;
+    try {
+      t = each.kind->hit(each.handle, ray);
+    } catch (const std::exception& error) {
+      RF_WARN("content: picking a {} edit: {}", each.kind->path, error.what());
+    }
+    if (t && (!nearest || *t < *nearest)) {
+      nearest = t;
+      picked = {.path = each.path, .name = each.name};
+    }
+  }
+  std::lock_guard lock(registry.mutex);
+  registry.picked = std::move(picked);
+}
+
+}  // namespace
+
 void TickMapEdits() {
+  ServePick();
   Registry& registry = Get();
   std::string world;
   std::vector<std::string> chain;  // the world and those it's built on, whose map edits it takes
   uint64_t visit = 0;
   bool again = false;  // everything made again, not changed to fit
+  bool respawn = false;  // the content loaded again in the same visit: the game's kinds' edits kept where unchanged
   std::vector<Loaded> loaded;
   std::vector<Made> made;
   {
     std::lock_guard lock(registry.mutex);
     world = registry.world;
-    chain = WorldChain(registry, world);
+    chain = EditChain(registry, world);
     visit = registry.visit;
     const bool new_visit = visit != registry.applied_visit;
     // What was made went with its world: the game left it and hasn't said so yet (a load that pops the scene within one
@@ -453,8 +660,10 @@ void TickMapEdits() {
     const bool gone = std::any_of(registry.made.begin(), registry.made.end(), [](const Made& made) { return made.avatar != 0 && !FindAvatar(made.avatar); });
     const bool retry = gone && Clock::now() >= registry.retry_at;
     if (!new_visit && !registry.reload && !retry && !registry.previewed) return;
-    // Only previews changed: what was made is changed to fit rather than made again.
-    again = new_visit || registry.reload || retry;
+    // Previews changed, or the content was loaded again (a save): what was made is changed to fit rather than made
+    // again, as the game's kinds' edits are the game's own objects (a level's markers), but every spawn is made again.
+    again = new_visit || retry;
+    respawn = registry.reload;
     registry.reload = false;
     registry.previewed = false;
     loaded = Effective(registry);
@@ -463,7 +672,7 @@ void TickMapEdits() {
   // Undone only when it's the same visit (the content loaded again); a world left takes its own with it.
   const bool same_visit = visit == registry.applied_visit && Same(world, registry.applied_world);
   if (!again && same_visit && !world.empty()) {
-    Sync(loaded, world, chain, made);
+    Sync(loaded, world, chain, made, respawn);
   } else {
     Undo(made, same_visit);
     {

@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <array>
 #include <optional>
 #include <vector>
 
@@ -21,5 +22,13 @@ void AimIntoWorld(std::vector<WorldRay> rays);
 
 // What the rays last tested hit, each with its ray. Any thread.
 std::vector<WorldHit> WorldHits();
+
+// Whether the game's camera can be flown, flying it, and giving it back. Any thread.
+bool CanFlyWorldCamera();
+void FlyWorldCamera(const WorldFly& fly);
+void LandWorldCamera();
+
+// Where the game draws its picture (WorldViewDecl::place); none for the whole window. Any thread.
+void PlaceWorldPicture(std::optional<WorldPicturePlace> place);
 
 }  // namespace rexfabric::content
