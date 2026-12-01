@@ -612,23 +612,41 @@ backdrop (DeTiP's docs/modding.md, Meshes).
 
 ## Worlds
 
-A mod's world is one of the game's worlds as the mod changes it: an asset of the built in class `World` (below
-`Object`), made with New World in the content browser, its file naming the world it's built on, its base.
+A mod's world is an asset of the built in class `World` (below `Object`), made with New World in the content browser.
+It comes in two shapes, which its file says by naming a base or a template (never both):
 
 ```
 mods/MyMod/content/TownGarden.json   {"asset": "world", "base": "TiP/Garden", "help": "The garden in the town"}
+mods/MyMod/content/Frost.json        {"asset": "world", "template": "TiP/Arctic", "objects": [
+  {"name": "Acorn", "kind": "TiP/GameObject", "transform": {"position": [157, 0, -40]}, "values": {"tag": "acorn"}}]}
 ```
+
+A world **built on a base** is one of the game's worlds (or another mod's) as the mod changes it:
 
 | Part | What it is |
 |---|---|
 | Its base | A world of the game's, or another mod's world (eight deep at most): the world it's entered as |
 | Its map edits | Map edits of the world change it alone; when it's entered, its base's map edits are made first, then its own, so an edit of its own can change what the base's made |
 | Entering it | The game says it's in the world (`SetWorld`) where it would say the base, when something asks for it (Trouble in Paradise's signposts and `tip.enter_next`). `GameWorldOf(path)` gives the game's world a world comes down to, so the game knows which it may be entered in place of |
-| World editor | Its base, picked from every world but itself, and what it's for (`world_mesh_editors.cpp`) |
+
+A world **made from a template** is a level of its own, which only starts from one of the game's worlds:
+
+| Part | What it is |
+|---|---|
+| Its template | A world of the game's: the level the game loads for it (its ground, sky, light and the controllers it needs), without the template's own objects. `TemplateOf(path)` gives it, for the game to leave those out |
+| Its objects | Map edit entries in the world's own file (`objects`), as a map edit's `edits` are: a Spawn of a mod's class, or one of the game's kinds. They're made as the world's first map edit, before any mod's map edits of the world |
+| The kinds it owns | `owns` in the world's file: the kinds of its template's objects it has taken as its own. Copy Template Objects adds each kind it copies; World Settings' Objects by kind lists the world's objects by kind (by class for spawns) with Remove All, which removes every object of that kind and owns it, so a kind of the template's is cleared from the map rather than coming back (a backdrop cleared for a model of the mod's own). A kind owned with none left can be given back (Give Back), and the template's own show again. The template's kinds the world neither owns nor has objects of are listed too, greyed, with how many the template has: Copy takes that kind's objects alone (Copy Template Objects would bring back everything removed of the other kinds), Remove All owns it with none, clearing it without copying. A kind the world has objects of is its own whether listed or not. `WorldOwnedKinds(path)` gives them, each with how many objects of it the world has, and `MapEditsRevision()` changes whenever that or `WorldObjects` may have, so a game works them out again only then |
+| Its map edits | Map edits of the world itself are made after its objects. The template's map edits aren't made in it, nor are those of the worlds below: its chain stops at the first world made from a template (`EditChain`). A world built on a template world takes that world's objects and edits as any base's |
+| Entering it | As for a world built on a base: `GameWorldOf` gives its template, so the game knows where it may be entered |
+| Its objects to the game | `WorldObjects(path)` gives the world's objects as its editor has them while it's open (saved or not) and as loaded otherwise, each a `WorldObject` (name, kind, class, place, values as JSON text). A game that builds the level it loads the world as from them (Trouble in Paradise's marker kinds, whose objects go into the level's marker list) reads them as it loads the world, so what the editor shows is what loads |
+
+| For both | What it is |
+|---|---|
+| World editor | Built on a world or made from a template (the radio buttons), its base picked from every world but itself or its template from the game's worlds, and what it's for (`world_mesh_editors.cpp`). It shows how many objects a template world has; the objects are placed in the game's viewport (the game's world editor) |
 | Properties | A property of type asset of `World` picks from the mods' worlds the mod may use |
 
 `Worlds()` lists the game's worlds and then the loaded mods', so New Map Edit and the map edit editor offer them all.
-Worlds are read with the map edits (`LoadMapEdits`), before them; one whose bases don't come down to a world of the
+Worlds are read with the map edits (`LoadMapEdits`), before them; one whose chain doesn't come down to a world of the
 game's is logged.
 
 ## Game asset types
@@ -858,6 +876,8 @@ It needs the game's view of its world, registered with `SetWorldView` (`rexfabri
 | `camera` | The camera the game's picture is drawn with now (`WorldCamera`: view and projection as row vectors, the view rigid, the projection onto the whole picture, and the eye); false while no world is shown. Any thread |
 | `aim` | The rays the editor wants tested (`WorldRay`: from one point toward another), replacing the ones before. Any thread |
 | `hits` | What the rays last tested hit (`WorldHit`: the ray and the point it met first, none for nothing), tested by the game on its own time |
+| `fly`, `land` | Flying the game's camera (`WorldFly`: degrees to turn right and up, a move along the camera's right, up and forward each -1 to 1 of the game's flying speed, Shift for faster, and the seconds it covers), and giving it back to the game. Optional |
+| `place` | Where on the window the game draws its picture (full editor mode's Viewport): left, top, right and bottom as fractions of the window, inside which it fits its picture; none for the whole window. Optional |
 
 | In the world | What it does |
 |---|---|
@@ -866,6 +886,7 @@ It needs the game's view of its world, registered with `SetWorldView` (`rexfabri
 | Place | The next click in the world places a new edit where the pointer meets it, of what's picked beside the tools (at first the selected edit's): a spawn of an avatar class, or one of the game's kinds with a place, which changes what's nearest. It's named after its class or kind; Shift keeps placing. Right click or Escape stops |
 | Drop | Puts the selected edit down on what's under it: a ray straight down through it, from above |
 | Delete, Ctrl+D | Removes the selected edit, or copies it two units along the world's x, with the editor's keyboard or the pointer over the world |
+| Right mouse | Held over the picture, flies the game's camera where the game gives `fly`: the pointer turns it, W, A, S and D move it, Q and E down and up, Shift faster. It stays where it was flown until the tools stop (Edit in World off, the editor closed, the game leaving the world), which lands it |
 
 The overlay is a window of its own over the whole picture, behind every other window and taking no input itself: the
 game keeps its clicks and camera, except over a marker or the gizmo, and everywhere while placing, where the overlay
@@ -873,8 +894,45 @@ asks for the mouse from the frame before the click (`SetNextFrameWantCaptureMous
 through the pointer, its direction from the further of clip space's two depths, so it holds whichever way the game's
 depth runs.
 
-Not yet: worlds beyond the title screen. A garden is one the game saves: an edit there needs a rule for the save
-first.
+A world made from a template has the same tools for its objects (`MapEntries`, `src/ui/map_entries.cpp`, which both
+editors share: the list, each entry's fields and values, the world tools, and what Place makes with the values the next
+entry starts with, such as a game object's tag).
+
+## Full editor mode
+
+`src/ui/full_editor.cpp` lays RexFabric's windows out as a game editor's, docked round the game's picture as Unreal's
+are: the Viewport in the middle, the content browser below it, the Outliner top right, and the Details and World
+Settings as tabs bottom right. The Full Editor button at the top of the content browser turns it on and off at any time,
+and opening a world in the browser turns it on, makes that world the one being edited (the last world's editor closes,
+asking to save first) and asks the game to go there (`DeclareWorldTravel`). Turning it on lays its windows out afresh;
+turning it off, or closing the content browser, floats them and gives the game the whole window back. Closing the edited
+world's editor leaves the world.
+
+| Part | What it is |
+|---|---|
+| Docking | ImGui's docking branch (the SDK's ImGui is on it). In full editor mode every RexFabric window docks by dragging its title onto another; outside it a window docks only with Shift held. The default layout is built with the dock builder the first time; turning the mode off undocks its windows where they were |
+| The Viewport | The dockspace's central node, left empty: the dockspace only leaves a hole for the game's picture while its central node holds no window, so the Viewport's toolbar is a small window of its own along its top, and the world tools' overlay sits over the picture. The game draws its picture inside it (`WorldViewDecl::place`), and gets no mouse or keys while the pointer is there |
+| The toolbar | The edited world's editor's: Save, Undo and Redo, Play or Stop, Edit in World (always on), Move, Turn, Scale, the axes, Place, Drop, Ground, and what Place makes |
+| Outliner, Details, World Settings | Drawn by the edited world's editor: its objects to select (right click to duplicate or remove), the selected one's fields and values, and the world's own settings (made from a template or built on a world, its template, going there and back). An asset editor docks as one of the editor's windows by giving `DockedId` and `DockedTitle`, and draws others beside it in `DrawBeside`, which runs each frame whichever of its windows shows. With no world open they say what goes in them |
+| Outliner folders | The Outliner files the objects in a folder for each kind or class, by its path's last part (Avatar for `TiP/Marker/Avatar`), each with its count, in the order their first objects come. A folder of more than 24 starts closed (a template's spawn points); every folder opens while the filter has text, and the selection's opens when it's picked in the Viewport |
+
+The world tools pick and draw over the picture as it sits in the Viewport (`full_editor::ViewportPicture`: the central
+node fitted to the camera's shape, as the game fits it).
+
+`DeclareWorldTravel` gives the game's way into a world and back, each called from the editor's thread and handing the
+work to the game's:
+
+| Part | What it is |
+|---|---|
+| `enter` | Into a world by its path. `editing` asks for it to be edited: a level rather than a game, fresh, without a player cursor, time, new pinatas, the game's UI or its input, while its effects, sound and camera run on. Opening a world in the browser, and Go There in full editor mode, ask for that |
+| `leave` | Back to where the player was (Leave) |
+| `simulate` | Play (true): the world being edited, saved first, entered again as a level to play with a player and everything. Stop (false): entered again to edit. The Viewport toolbar's Play and Stop |
+| Points and shapes | A game kind says how its edits show over the picture (`MapEditKindDecl::point`, `hit`). A point with its name is for an edit with no shape of its own (a sound, a spawn point) or one worth seeing at a glance (a signpost); an edit with a shape is picked by clicking it: the click's ray goes to the game's next tick (`PickInWorld`), each made edit of a kind with `hit` says how far along it its shape is met, and the nearest is selected (`TakePicked`; nothing met clears the selection). The selected edit always shows its point and gizmo. Spawns are points. A level's hundreds of props and backdrop pieces so draw no labels |
+| Saving | Saving a world or a map edit loads the content again. In the same visit, what the game's kinds made is kept where its entry is unchanged and changed to fit where it can (as for a preview); only spawns are made again, as their classes may have changed. A level's markers and backdrop pieces are the game's own objects, which making again would remove and remake |
+| `template_objects` | A template's own objects (`WorldObject`), for a world made from it to take as its own. World Settings' Copy Template Objects adds each one the world doesn't have yet (the same kind, place and values), so all of the level is the world's and copying again only brings back what was removed. Trouble in Paradise gives every marker of the template's level, read from the game's files, so it needs no visit first |
+
+The game's picture fills the Viewport at the Viewport's own shape: `place` carries the region and its aspect
+(`WorldPicturePlace`) each frame, so a resized Viewport reshapes the picture at once.
 
 ## Materials
 
