@@ -342,6 +342,11 @@ void WriteFunction(std::ostream& out, const NamespaceDef& space, const FunctionD
   const NamedParams named = ParamsOf(space, function.name);
   std::vector<std::string> names;
   const size_t first = method ? 1 : 0;
+  for (size_t start = 0; start < function.description.size();) {
+    const size_t end = std::min(function.description.find('\n', start), function.description.size());
+    out << "---" << std::string_view(function.description).substr(start, end - start) << "\n";
+    start = end + 1;
+  }
   for (size_t i = first; i < function.params.size(); ++i) {
     const size_t at = i - first;
     const bool has_name = at < named.params.size() && !named.params[at].first.empty();

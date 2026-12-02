@@ -103,6 +103,10 @@ struct FunctionDef {
   std::vector<ValueType> params;
   ValueType result = ValueType::kNone;
   std::function<Value(std::span<const Value>)> invoke;
+  // Only reads the game: the node editor makes it a value node, worked out where its result is used, with no flow pins.
+  bool pure = false;
+  // What it does, for the node editor and the Lua definitions; empty for none.
+  std::string description;
 };
 
 namespace detail {
@@ -235,6 +239,10 @@ class TypeDef {
     AddMethod(detail::MakeFunction(name_ + ":" + name, std::move(function)), name);
     return *this;
   }
+  // A method declared already only reads the game (FunctionDef::pure).
+  TypeDef& Pure(std::string_view method);
+  // What a method declared already does (FunctionDef::description).
+  TypeDef& Describe(std::string_view method, std::string description);
 
   // For a type whose objects the game destroys while a mod may still hold them: mods then hold a handle, never the
   // address. `hold` gives the handle of the object at an address, the same handle for the same object every time, or
@@ -262,6 +270,7 @@ class TypeDef {
 
  private:
   void AddMethod(FunctionDef function, std::string short_name);
+  FunctionDef* MethodToChange(std::string_view name);
 
   std::string name_;
   uint32_t size_;
@@ -321,12 +330,18 @@ class Namespace {
   Namespace& Choices(std::string name, std::vector<std::pair<std::string, std::string>> choices);
   // A list worked out each time the node editor shows it, from the game as it is then: its flags, its worlds.
   Namespace& Choices(std::string name, std::function<std::vector<std::pair<std::string, std::string>>()> list);
+  // A function declared already only reads the game (FunctionDef::pure): its node is a value node, without flow pins.
+  // Only for functions without effects, as the node is worked out wherever its result is used.
+  Namespace& Pure(std::string_view name);
+  // What a function declared already does (FunctionDef::description), shown by its node and in the Lua definitions.
+  Namespace& Describe(std::string_view name, std::string description);
 
   const std::string& name() const { return name_; }
 
  private:
   std::string Qualify(std::string_view name) const { return name_ + "." + std::string(name); }
   void AddFunction(FunctionDef function);
+  FunctionDef* FunctionToChange(std::string_view name);
 
   std::string name_;
 };

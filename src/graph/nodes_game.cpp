@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <deque>
+#include <functional>
 #include <map>
 #include <optional>
 #include <string>
@@ -190,9 +191,8 @@ std::vector<Pin> ArgPins(const FunctionDef& function, size_t first, const NamedA
   return pins;
 }
 
-// `callee(args)`, kept in Result when the function gives something back and Result is used: as its game type's
-// object when the result is typed.
-void EmitCall(Emitter& emit, const std::string& callee, const FunctionDef& function, size_t first, const NamedArgs* named = nullptr) {
+// `callee(args)`, wrapped as its game type's object when the result is typed.
+std::string CallText(Emitter& emit, const std::string& callee, const FunctionDef& function, size_t first, const NamedArgs* named = nullptr) {
   std::string args;
   for (size_t i = first; i < function.params.size(); ++i) {
     const std::string name = ArgName(named, i - first);
@@ -202,18 +202,38 @@ void EmitCall(Emitter& emit, const std::string& callee, const FunctionDef& funct
   }
   std::string call = callee + "(" + args + ")";
   if (named && !named->result.empty()) call = LuaPath(named->result) + "(" + call + ")";
+  return call;
+}
+
+// The call as a statement, kept in Result when the function gives something back and Result is used.
+void EmitCall(Emitter& emit, const std::string& callee, const FunctionDef& function, size_t first, const NamedArgs* named = nullptr) {
+  const std::string call = CallText(emit, callee, function, first, named);
   emit.Line(function.result != ValueType::kNone && emit.Linked("Result") ? emit.Output("Result") + " = " + call : call);
 }
 
+// A pure function's or method's node (FunctionDef::pure): a value node, its call worked out where its Result is used,
+// with no flow pins.
+void SetUpPureCall(NodeDesc& desc, std::vector<Pin> inputs, Pin result, std::function<std::string(Emitter&)> call) {
+  desc.role = NodeRole::kPure;
+  desc.pins.inputs = std::move(inputs);
+  desc.pins.outputs = {std::move(result)};
+  desc.expression = [call = std::move(call)](Emitter& emit, std::string_view) { return call(emit); };
+}
+
 void AddFunction(Library& library, const std::string& category, const std::string& title, const FunctionDef& function, const NamedArgs* named) {
-  NodeDesc desc{.id = "game.call:" + function.name, .title = title, .category = category, .description = "Calls the game's " + function.name + "."};
+  const std::string description = function.description.empty() ? "Calls the game's " + function.name + "." : function.description;
+  NodeDesc desc{.id = "game.call:" + function.name, .title = title, .category = category, .description = description};
+  const bool typed = named && !named->result.empty();
+  const auto result = [&] { return typed ? ObjectPin("Result", named->result) : ValuePin("Result", ValuePinType(function.result)); };
+  if (function.pure && function.result != ValueType::kNone) {
+    SetUpPureCall(desc, ArgPins(function, 0, named), result(), [&function, named](Emitter& emit) { return CallText(emit, LuaPath(function.name), function, 0, named); });
+    library.Add(std::move(desc));
+    return;
+  }
   desc.pins.inputs = {ExecPin()};
   for (Pin& pin : ArgPins(function, 0, named)) desc.pins.inputs.push_back(std::move(pin));
   desc.pins.outputs = {ExecPin(kExecOut)};
-  if (function.result != ValueType::kNone) {
-    const bool typed = named && !named->result.empty();
-    desc.pins.outputs.push_back(typed ? ObjectPin("Result", named->result) : ValuePin("Result", ValuePinType(function.result)));
-  }
+  if (function.result != ValueType::kNone) desc.pins.outputs.push_back(result());
   desc.emit = [&function, named](Emitter& emit) { EmitCall(emit, LuaPath(function.name), function, 0, named); };
   library.Add(std::move(desc));
 }
@@ -301,7 +321,15 @@ void AddType(Library& library, const std::string& category, const std::string& s
 
   for (const auto& [name, function] : type.methods()) {
     // Titled as a blueprint's nodes are ("Start Romance Maze"), its type in its category and in what finds it.
-    NodeDesc method{.id = "game.method:" + type.name() + ":" + name, .title = TitleCase(name), .category = type_category, .description = "Calls " + short_name + "'s " + name + " on Target.", .keywords = short_name + " " + name};
+    const std::string description = function.description.empty() ? "Calls " + short_name + "'s " + name + " on Target." : function.description;
+    NodeDesc method{.id = "game.method:" + type.name() + ":" + name, .title = TitleCase(name), .category = type_category, .description = description, .keywords = short_name + " " + name};
+    if (function.pure && function.result != ValueType::kNone) {
+      std::vector<Pin> inputs = {ObjectPin("Target", type.name())};
+      for (Pin& pin : ArgPins(function, 1)) inputs.push_back(std::move(pin));
+      SetUpPureCall(method, std::move(inputs), ValuePin("Result", ValuePinType(function.result)), [&function, name = name](Emitter& emit) { return CallText(emit, emit.Input("Target") + ":" + name, function, 1); });
+      library.Add(std::move(method));
+      continue;
+    }
     method.pins.inputs = {ExecPin(), ObjectPin("Target", type.name())};
     for (Pin& pin : ArgPins(function, 1)) method.pins.inputs.push_back(std::move(pin));
     method.pins.outputs = {ExecPin(kExecOut)};

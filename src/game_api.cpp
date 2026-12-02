@@ -103,6 +103,24 @@ const FunctionDef* TypeDef::FindMethod(std::string_view name) const {
   return nullptr;
 }
 
+FunctionDef* TypeDef::MethodToChange(std::string_view name) {
+  for (auto& [short_name, function] : methods_) {
+    if (short_name == name) return &function;
+  }
+  RF_ERROR("{} has no method {} to describe: declare it first", name_, name);
+  return nullptr;
+}
+
+TypeDef& TypeDef::Pure(std::string_view method) {
+  if (FunctionDef* function = MethodToChange(method)) function->pure = true;
+  return *this;
+}
+
+TypeDef& TypeDef::Describe(std::string_view method, std::string description) {
+  if (FunctionDef* function = MethodToChange(method)) function->description = std::move(description);
+  return *this;
+}
+
 // Namespace ---------------------------------------------------------------------------------------------
 
 Namespace::Namespace(std::string name) : name_(std::move(name)) { FindOrAdd(name_); }
@@ -161,6 +179,25 @@ Namespace& Namespace::Choices(std::string name, std::vector<std::pair<std::strin
 
 Namespace& Namespace::Choices(std::string name, std::function<std::vector<std::pair<std::string, std::string>>()> list) {
   FindOrAdd(name_).live_choices.emplace_back(Qualify(name), std::move(list));
+  return *this;
+}
+
+FunctionDef* Namespace::FunctionToChange(std::string_view name) {
+  const std::string full = Qualify(name);
+  for (FunctionDef& function : FindOrAdd(name_).functions) {
+    if (function.name == full) return &function;
+  }
+  RF_ERROR("no function {} to describe: declare it first", full);
+  return nullptr;
+}
+
+Namespace& Namespace::Pure(std::string_view name) {
+  if (FunctionDef* function = FunctionToChange(name)) function->pure = true;
+  return *this;
+}
+
+Namespace& Namespace::Describe(std::string_view name, std::string description) {
+  if (FunctionDef* function = FunctionToChange(name)) function->description = std::move(description);
   return *this;
 }
 
