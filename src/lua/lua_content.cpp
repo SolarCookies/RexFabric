@@ -536,6 +536,11 @@ int AvatarIndex(lua_State* L) {
   else if (key == "yaw") lua_pushnumber(L, view.at.rotation[1]);
   else if (key == "object") PushValue(L, view.object ? Value(view.object) : Value());
   else if (key == "saved") lua_pushboolean(L, view.saved);
+  else if (key == "owner") {
+    // A component's avatar (a component class graph's Self is the component); nil for an avatar.
+    if (view.owner != 0) PushAvatar(L, view.owner);
+    else lua_pushnil(L);
+  }
   else return luaL_error(L, "an avatar has no %s", std::string(key).c_str());
   return 1;
 }

@@ -377,6 +377,9 @@ std::string PropertyName(Emitter& emit) {
 
 bool InClassGraph(const Graph& graph) { return !graph.self_class().empty(); }
 
+// A component class's own graph, whose Self is a component of an avatar (docs/content_and_classes.md, Component classes).
+bool InComponentGraph(const Graph& graph) { return InClassGraph(graph) && content::IsA(graph.self_class(), content::kComponentClass); }
+
 }  // namespace
 
 void AddAvatars(Library& library) {
@@ -550,11 +553,13 @@ void AddComponents(Library& library) {
       .emit = [](Emitter& emit) { emit.Line("(" + emit.Input(kComponentPin) + "):set(" + LuaQuote(ComponentPropertyName(emit)) + ", " + emit.Input("Value") + ")"); }});
 }
 
-// A class graph's own nodes: RexFabric's events of avatars (the game's are nodes_game.cpp's), Self and Call Parent.
+// A class graph's own nodes: RexFabric's events of avatars and of components (the game's are nodes_game.cpp's), Self,
+// Owner and Call Parent.
 void AddClassGraphs(Library& library) {
   const std::string category = "Avatars";
 
-  // RexFabric's own events of avatars (content.h, kAvatarSpawned), as a blueprint's BeginPlay, Tick and Destroyed.
+  // RexFabric's own events of avatars (content.h, kAvatarSpawned), as a blueprint's BeginPlay, Tick and Destroyed, and
+  // of components (kComponentAttached), as an actor component's BeginPlay, TickComponent and EndPlay.
   struct Own {
     std::string_view event;
     std::string title;
@@ -565,6 +570,9 @@ void AddClassGraphs(Library& library) {
       {content::kAvatarSpawned, "On Spawned", "Runs for each avatar of the class once it's spawned, its components attached.", {}},
       {content::kAvatarTick, "On Tick", "Runs for each avatar of the class every frame, after its components ticked, with the seconds since the last.", {DataPin("Seconds", PinKind::kFloat)}},
       {content::kAvatarRemoved, "On Removed", "Runs for each avatar of the class as it goes (removed, or gone with its world), before its components detach. Self can still be read.", {}},
+      {content::kComponentAttached, "On Attached", "Runs for each component of the class once its avatar is spawned and every one of its components attached.", {}},
+      {content::kComponentTick, "On Tick", "Runs for each component of the class every frame, after it ticked, with the seconds since the last.", {DataPin("Seconds", PinKind::kFloat)}},
+      {content::kComponentDetached, "On Detached", "Runs for each component of the class as it goes, its avatar removed, before it detaches. Self and its Owner can still be read.", {}},
   };
   for (const Own& event : own) {
     NodeDesc desc{.id = ClassEventNode(event.event), .title = event.title, .description = event.description, .role = NodeRole::kEvent, .delegate = true};
@@ -583,7 +591,7 @@ void AddClassGraphs(Library& library) {
   }
 
   library.Add({.id = "avatar.self", .title = "Self", .category = category,
-      .description = "The avatar the class graph runs for: the one its event was fired for.",
+      .description = "The avatar the class graph runs for: the one its event was fired for. In a component class's graph, the component.",
       .keywords = "self this me avatar reference target",
       .role = NodeRole::kPure, .compact = true,
       .shape = [](const Node&, const Graph& graph, NodePins& pins) { pins.outputs.push_back(ObjectPin(kSelf, graph.self_class())); },
@@ -592,6 +600,17 @@ void AddClassGraphs(Library& library) {
         return std::string(kSelf);
       },
       .offered = InClassGraph});
+
+  library.Add({.id = "component.owner", .title = "Owner", .category = category,
+      .description = "The avatar the component the graph runs for is a component of.",
+      .keywords = "owner avatar parent actor self component",
+      .role = NodeRole::kPure, .compact = true,
+      .shape = [](const Node&, const Graph&, NodePins& pins) { pins.outputs.push_back(ObjectPin("Owner", "")); },
+      .expression = [](Emitter& emit, std::string_view) {
+        if (!InComponentGraph(emit.graph())) emit.Error("Owner is only in a component class's own graph");
+        return std::string(kSelf) + ".owner";
+      },
+      .offered = InComponentGraph});
 
   library.Add({.id = "class.call_parent", .title = "Call Parent", .category = category,
       .description = "Runs the parent class's own chain of this event for Self, as a blueprint's Parent node does. An event linked in a class's graph runs in place of its parent's, so this is how both run.",
@@ -647,6 +666,7 @@ std::string AvatarClassOf(const Node& node, const Graph& graph) {
 }
 
 std::vector<std::string> ClassEventNodes(std::string_view game_class) {
+  if (content::IsA(game_class, content::kComponentClass)) return {ClassEventNode(content::kComponentAttached), ClassEventNode(content::kComponentTick), ClassEventNode(content::kComponentDetached)};
   std::vector<std::string> types = {ClassEventNode(content::kAvatarSpawned), ClassEventNode(content::kAvatarTick), ClassEventNode(content::kAvatarRemoved)};
   for (const content::ClassEventDecl& event : content::ClassEventsOf(game_class)) types.push_back(ClassEventNode(event.event));
   return types;

@@ -8,6 +8,7 @@
 #include <mutex>
 #include <span>
 #include <utility>
+#include <unordered_map>
 #include <unordered_set>
 
 #include "../log.h"
@@ -29,6 +30,7 @@ bool Same(std::string_view a, std::string_view b) { return Lower(a) == Lower(b);
 // A component of a spawned avatar: its type, where it hangs, its values as content keeps them and as its type's
 // functions are given them, and its own state.
 struct Part {
+  uint32_t id = 0;  // its own, as its events are fired with
   std::shared_ptr<const ComponentType> type;
   std::string name;
   int parent = -1;  // the part it's on, or -1 for the avatar
@@ -44,11 +46,15 @@ struct Avatar {
   std::string path;
   std::shared_ptr<const BackingDecl> backing;
   uint64_t handle = 0;
+  // The game's object its backing is, or none, as the backing said when it started.
+  Object object;
   // Under the registry's lock: where it is, its property values, whether it's saved with its world, and whether it was
   // removed.
   Transform at;
   std::vector<Property> properties;
   bool saved = false;
+  // One of the game's own objects an avatar patch adopted (AdoptAvatar): it stays through a reload of the scripts.
+  bool adopted = false;
   bool removed = false;
   // Its removed event has started: a remove from inside it does nothing more.
   bool leaving = false;
@@ -68,6 +74,8 @@ struct Registry {
   std::function<void(uint32_t id)> gone;
   // The avatars that fire their spawned event again on the next tick (AnnounceAvatars).
   std::vector<uint32_t> announce;
+  // The parts of the avatars there, by their own ids: the avatar and the part's index in it.
+  std::unordered_map<uint32_t, std::pair<std::weak_ptr<Avatar>, size_t>> parts;
 
   std::shared_ptr<Avatar> Find(uint32_t id) const {
     const auto found = std::find_if(avatars.begin(), avatars.end(), [id](const auto& avatar) { return avatar->id == id; });
@@ -94,6 +102,9 @@ struct AvatarEvents {
   Event spawned{kAvatarSpawned};
   Event tick{kAvatarTick};
   Event removed{kAvatarRemoved};
+  Event attached{kComponentAttached};
+  Event part_tick{kComponentTick};
+  Event detached{kComponentDetached};
 };
 
 const AvatarEvents& Events() {
@@ -138,7 +149,7 @@ void AddParts(const std::vector<Component>& components, int parent, std::vector<
 void RunPart(Avatar& avatar, size_t index, const std::vector<Transform>& world, double seconds, const std::function<void(ComponentContext&)>& function, std::string_view what) {
   Part& part = avatar.parts[index];
   if (!function) return;
-  ComponentContext context{.avatar = avatar.id, .avatar_class = avatar.path, .name = part.name, .world = world[index], .properties = part.values, .seconds = seconds, .state = std::move(part.state)};
+  ComponentContext context{.avatar = avatar.id, .id = part.id, .type = part.type->path, .avatar_class = avatar.path, .object = avatar.object, .name = part.name, .world = world[index], .properties = part.values, .seconds = seconds, .state = std::move(part.state)};
   const bool ran = Guarded(avatar, std::string(what) + " of " + part.name, [&] { function(context); });
   part.state = std::move(context.state);
   if (!ran && what == "tick") part.ticking = false;
@@ -157,9 +168,36 @@ Transform PlaceOf(const Avatar& avatar) {
   return avatar.at;
 }
 
+// Fires one of a part's events, with its id first and then `more`.
+void FirePart(const Avatar& avatar, const Part& part, const Event& event, std::span<const Value> more = {}) {
+  if (!event.HasListeners()) return;
+  std::vector<Value> args{Value(static_cast<int64_t>(part.id))};
+  args.insert(args.end(), more.begin(), more.end());
+  Guarded(avatar, "the " + event.name() + " event of " + part.name, [&] { event.Fire(std::span<const Value>(args)); });
+}
+
+void Forget(uint32_t id);
+
 void Detach(Avatar& avatar) {
   const std::vector<Transform> world = PartPlaces(avatar, PlaceOf(avatar));
   for (size_t i = avatar.parts.size(); i-- > 0;) RunPart(avatar, i, world, 0.0, avatar.parts[i].type->detach, "detach");
+  // The parts are gone for good: whoever keeps something for each (a component class graph's own table) is told.
+  {
+    std::lock_guard lock(Get().mutex);
+    for (const Part& part : avatar.parts) Get().parts.erase(part.id);
+  }
+  for (const Part& part : avatar.parts) Forget(part.id);
+}
+
+// A part by its own id, while its avatar is there: its avatar and its index.
+std::pair<std::shared_ptr<Avatar>, size_t> PartById(uint32_t id) {
+  Registry& registry = Get();
+  std::lock_guard lock(registry.mutex);
+  const auto found = registry.parts.find(id);
+  if (found == registry.parts.end()) return {};
+  std::shared_ptr<Avatar> avatar = found->second.first.lock();
+  if (!avatar || avatar->removed || found->second.second >= avatar->parts.size()) return {};
+  return {avatar, found->second.second};
 }
 
 // Detaches a taken avatar's parts and removes its backing.
@@ -176,8 +214,8 @@ void Fire(const Avatar& avatar, const Event& event, std::span<const Value> more 
   Guarded(avatar, "its " + event.name() + " event", [&] { event.Fire(std::span<const Value>(args)); });
 }
 
-// Starts an avatar's leaving: its removed event, fired while it's still there to be read. False when it has started
-// already, as for a remove from inside its own removed event.
+// Starts an avatar's leaving: its removed event, then its components' detached events, last first, fired while it's
+// still there to be read. False when it has started already, as for a remove from inside its own removed event.
 bool StartLeaving(Avatar& avatar) {
   {
     std::lock_guard lock(Get().mutex);
@@ -185,6 +223,7 @@ bool StartLeaving(Avatar& avatar) {
     avatar.leaving = true;
   }
   Fire(avatar, Events().removed);
+  for (size_t i = avatar.parts.size(); i-- > 0;) FirePart(avatar, avatar.parts[i], Events().detached);
   return true;
 }
 
@@ -196,6 +235,27 @@ void Forget(uint32_t id) {
     gone = Get().gone;
   }
   if (gone) gone(id);
+}
+
+// Registers a made or adopted avatar and gives its parts their ids, then attaches its parts and fires their attached
+// events and its spawned event. Its id.
+uint32_t Start(const std::shared_ptr<Avatar>& avatar, const Transform& at) {
+  if (avatar->backing->object) Guarded(*avatar, "its object", [&] { avatar->object = avatar->backing->object(avatar->handle); });
+  {
+    Registry& registry = Get();
+    std::lock_guard lock(registry.mutex);
+    avatar->id = registry.next_id++;
+    for (size_t i = 0; i < avatar->parts.size(); ++i) {
+      avatar->parts[i].id = registry.next_id++;
+      registry.parts[avatar->parts[i].id] = {avatar, i};
+    }
+    registry.avatars.push_back(avatar);
+  }
+  const std::vector<Transform> world = PartPlaces(*avatar, at);
+  for (size_t i = 0; i < avatar->parts.size() && !avatar->removed; ++i) RunPart(*avatar, i, world, 0.0, avatar->parts[i].type->attach, "attach");
+  for (size_t i = 0; i < avatar->parts.size() && !avatar->removed; ++i) FirePart(*avatar, avatar->parts[i], Events().attached);
+  if (!avatar->removed) Fire(*avatar, Events().spawned);
+  return avatar->id;
 }
 
 }  // namespace
@@ -227,16 +287,25 @@ uint32_t SpawnAvatar(std::string_view path, const Transform& at, std::string* wh
     if (why) *why = "its backing " + backing_path + " couldn't be made";
     return 0;
   }
-  {
-    Registry& registry = Get();
-    std::lock_guard lock(registry.mutex);
-    avatar->id = registry.next_id++;
-    registry.avatars.push_back(avatar);
+  return Start(avatar, at);
+}
+
+uint32_t AdoptAvatar(std::string_view path, std::shared_ptr<const BackingDecl> backing, uint64_t handle, const std::vector<Component>& components, std::string* why) {
+  auto avatar = std::make_shared<Avatar>();
+  avatar->path = std::string(path);
+  avatar->backing = std::move(backing);
+  avatar->handle = handle;
+  avatar->adopted = true;
+  avatar->properties = Properties(path);
+  Transform at;
+  bool there = false;
+  if (!Guarded(*avatar, "where it is", [&] { there = avatar->backing->where(handle, at); }) || !there) {
+    if (why) *why = "the object isn't in the world";
+    return 0;
   }
-  const std::vector<Transform> world = PartPlaces(*avatar, at);
-  for (size_t i = 0; i < avatar->parts.size() && !avatar->removed; ++i) RunPart(*avatar, i, world, 0.0, avatar->parts[i].type->attach, "attach");
-  if (!avatar->removed) Fire(*avatar, Events().spawned);
-  return avatar->id;
+  avatar->at = at;
+  AddParts(components, -1, avatar->parts);
+  return Start(avatar, at);
 }
 
 bool RemoveAvatar(uint32_t id) {
@@ -260,7 +329,7 @@ bool RemoveAvatar(uint32_t id) {
 void RemoveAllAvatars() {
   Registry& registry = Get();
   std::lock_guard lock(registry.mutex);
-  const auto kept = std::stable_partition(registry.avatars.begin(), registry.avatars.end(), [](const auto& avatar) { return avatar->saved; });
+  const auto kept = std::stable_partition(registry.avatars.begin(), registry.avatars.end(), [](const auto& avatar) { return avatar->saved || avatar->adopted; });
   for (auto it = kept; it != registry.avatars.end(); ++it) (*it)->removed = true;
   registry.leaving.insert(registry.leaving.end(), kept, registry.avatars.end());
   registry.avatars.erase(kept, registry.avatars.end());
@@ -302,18 +371,33 @@ std::optional<AvatarView> FindAvatar(uint32_t id) {
     Registry& registry = Get();
     std::lock_guard lock(registry.mutex);
     avatar = registry.Find(id);
-    if (!avatar) return std::nullopt;
-    view = {.id = avatar->id, .path = avatar->path, .at = avatar->at, .saved = avatar->saved};
+    if (avatar) view = {.id = avatar->id, .path = avatar->path, .at = avatar->at, .saved = avatar->saved};
+  }
+  if (!avatar) {
+    // A component's: its avatar's view, with its own id, its type as its class and its own place.
+    const auto [owner, index] = PartById(id);
+    if (!owner) return std::nullopt;
+    std::optional<AvatarView> of = FindAvatar(owner->id);
+    if (!of) return std::nullopt;
+    of->owner = of->id;
+    of->id = id;
+    of->path = owner->parts[index].type->path;
+    of->at = PartPlaces(*owner, of->at)[index];
+    of->saved = false;
+    return of;
   }
   if (avatar->backing->object) Guarded(*avatar, "its object", [&] { view.object = avatar->backing->object(avatar->handle); });
   return view;
 }
 
 std::string ClassOfAvatar(uint32_t id) {
-  Registry& registry = Get();
-  std::lock_guard lock(registry.mutex);
-  const std::shared_ptr<Avatar> avatar = registry.Find(id);
-  return avatar ? avatar->path : std::string();
+  {
+    Registry& registry = Get();
+    std::lock_guard lock(registry.mutex);
+    if (const std::shared_ptr<Avatar> avatar = registry.Find(id)) return avatar->path;
+  }
+  const auto [owner, index] = PartById(id);
+  return owner ? owner->parts[index].type->path : std::string();
 }
 
 std::vector<uint32_t> AvatarsOf(std::string_view path) {
@@ -347,6 +431,7 @@ uint32_t AvatarOfObject(const Object& object) {
 }
 
 std::optional<nlohmann::json> AvatarValue(uint32_t id, std::string_view property) {
+  if (const auto [owner, index] = PartById(id); owner) return ComponentValue(owner->id, owner->parts[index].name, property);
   Registry& registry = Get();
   std::lock_guard lock(registry.mutex);
   const std::shared_ptr<Avatar> avatar = registry.Find(id);
@@ -358,6 +443,7 @@ std::optional<nlohmann::json> AvatarValue(uint32_t id, std::string_view property
 }
 
 bool SetAvatarValue(uint32_t id, std::string_view property, const nlohmann::json& value, std::string* why) {
+  if (const auto [owner, index] = PartById(id); owner) return SetComponentValue(owner->id, owner->parts[index].name, property, value, why);
   std::shared_ptr<Avatar> avatar;
   AvatarValues values;
   {
@@ -462,7 +548,8 @@ bool SetAvatarSaved(uint32_t id, bool saved) {
   Registry& registry = Get();
   std::lock_guard lock(registry.mutex);
   const std::shared_ptr<Avatar> avatar = registry.Find(id);
-  if (!avatar) return false;
+  // An adopted object is the game's to save.
+  if (!avatar || avatar->adopted) return false;
   avatar->saved = saved;
   return true;
 }
@@ -523,8 +610,11 @@ void TickAvatars(double seconds) {
     Dispose(**it);
     Forget((*it)->id);
   }
+  // Announced as spawning is: its components' attached first, then its spawned.
   for (const auto& avatar : all) {
-    if (!avatar->removed && std::find(announce.begin(), announce.end(), avatar->id) != announce.end()) Fire(*avatar, Events().spawned);
+    if (avatar->removed || std::find(announce.begin(), announce.end(), avatar->id) == announce.end()) continue;
+    for (size_t i = 0; i < avatar->parts.size() && !avatar->removed; ++i) FirePart(*avatar, avatar->parts[i], Events().attached);
+    if (!avatar->removed) Fire(*avatar, Events().spawned);
   }
   const Value elapsed[] = {Value(seconds)};
   for (const auto& avatar : all) {
@@ -552,6 +642,7 @@ void TickAvatars(double seconds) {
     const std::vector<Transform> world = PartPlaces(*avatar, now);
     for (size_t i = 0; i < avatar->parts.size() && !avatar->removed; ++i) {
       if (avatar->parts[i].ticking) RunPart(*avatar, i, world, seconds, avatar->parts[i].type->tick, "tick");
+      if (!avatar->removed) FirePart(*avatar, avatar->parts[i], Events().part_tick, elapsed);
     }
     if (!avatar->removed) Fire(*avatar, Events().tick, elapsed);
   }

@@ -52,7 +52,7 @@ class ContentBrowserWindow : public rex::ui::DialogBase, public EditorHost {
   Thumbnails* thumbnails() override { return thumbnails_.get(); }
 
  private:
-  enum class TileKind { kMod, kMetadata, kTranslations, kFolder, kClass, kEnum, kStruct, kTable, kLanguage, kTexture, kMapEdit, kMaterial, kMesh, kWorld, kGameAsset, kGameTable, kOther };
+  enum class TileKind { kMod, kMetadata, kTranslations, kFolder, kClass, kEnum, kStruct, kTable, kLanguage, kTexture, kMapEdit, kMaterial, kMesh, kWorld, kAvatarPatch, kGameAsset, kGameTable, kOther };
   struct Tile {
     TileKind kind = TileKind::kOther;
     std::string path;
@@ -62,7 +62,7 @@ class ContentBrowserWindow : public rex::ui::DialogBase, public EditorHost {
     std::string type;  // a game asset's type
   };
   // What the window asks for in a popup.
-  enum class Ask { kNone, kNewMod, kNewFolder, kNewClass, kNewEnum, kNewStruct, kNewTable, kNewLanguage, kNewMapEdit, kNewMaterial, kNewWorld, kNewGameAsset, kImportImage, kImportMesh, kRename, kDelete };
+  enum class Ask { kNone, kNewMod, kNewFolder, kNewClass, kNewEnum, kNewStruct, kNewTable, kNewLanguage, kNewMapEdit, kNewMaterial, kNewWorld, kNewAvatarPatch, kNewGameAsset, kImportImage, kImportMesh, kRename, kDelete };
   // The ask's title: a new game asset's says its type.
   std::string AskTitle() const;
   // How a class asset looks: its chain of classes, and whether its objects are of a game type.
@@ -122,6 +122,7 @@ class ContentBrowserWindow : public rex::ui::DialogBase, public EditorHost {
   // A new language asset of the game's texts in `language`, opened in its editor.
   void CreateLanguage(const std::string& name, const std::string& language);
   void CreateMapEdit(const std::string& name, const std::string& world);
+  void CreateAvatarPatch(const std::string& name, const std::string& target);
   void CreateMaterial(const std::string& name, const std::string& type);
   // A new world built on `base`, opened in its editor.
   void CreateWorld(const std::string& name, const std::string& base);

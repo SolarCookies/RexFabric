@@ -17,6 +17,7 @@
 #include "content/avatars.h"
 #include "content/classes.h"
 #include "content/map_edits.h"
+#include "content/patches.h"
 #include "content/world_saves.h"
 #include "hooks.h"
 #include "log.h"
@@ -270,6 +271,7 @@ void Tick() {
   const double seconds = state.last_frame.time_since_epoch().count() ? std::chrono::duration<double>(now - state.last_frame).count() : 0.0;
   state.last_frame = now;
   content::TickMapEdits();
+  content::TickPatches();
   content::TickAvatars(seconds);
   lua::RunConsole();
   FrameEvent().Fire(seconds);

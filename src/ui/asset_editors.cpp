@@ -13,10 +13,12 @@
 #include <imgui.h>
 #include <rexfabric/rexfabric.h>
 
+#include "../content/classes.h"
 #include "../content/components.h"
 #include "../content/game_texts.h"
 #include "../content/map_edits.h"
 #include "../content/materials.h"
+#include "../content/patches.h"
 #include "../content/world_view.h"
 #include "../content/localisation.h"
 #include "../content/tables.h"
@@ -157,6 +159,111 @@ void DrawDeclared(const char* id, std::vector<Property>& declared, EditorHost& h
   ImGui::EndTable();
 }
 
+// A tree of components as an avatar class (docs/content_and_classes.md, Avatars) and an avatar patch (Avatar patches)
+// have them: each one's name, type, place and values, its children under it, and the one picked, which the viewport's
+// gizmo is on.
+class ComponentTree {
+ public:
+  // `taken` says whether a name is taken already among every component the avatar has.
+  explicit ComponentTree(std::function<bool(const std::string&)> taken) : taken_(std::move(taken)) {}
+
+  void Draw(std::vector<content::Component>& components, const content::TypeLookup& types, const TypeChoices& choices);
+  // A new component of the first type there is, at the end of `components`.
+  void Add(std::vector<content::Component>& components) const {
+    const std::vector<std::string> paths = content::ComponentTypePaths();
+    components.push_back({.name = FreeName(kNewComponentName, taken_), .type = paths.empty() ? std::string() : paths.front()});
+  }
+  std::string& selected() { return selected_; }
+
+ private:
+  RowAction DrawOne(content::Component& component, size_t index, size_t count, const content::TypeLookup& types, const TypeChoices& choices);
+
+  std::function<bool(const std::string&)> taken_;
+  std::string selected_;
+};
+
+void ComponentTree::Draw(std::vector<content::Component>& components, const content::TypeLookup& types, const TypeChoices& choices) {
+  size_t acted = 0;
+  RowAction action = RowAction::kNone;
+  for (size_t i = 0; i < components.size(); ++i) {
+    ImGui::PushID(static_cast<int>(i));
+    if (const RowAction pressed = DrawOne(components[i], i, components.size(), types, choices); pressed != RowAction::kNone) {
+      action = pressed;
+      acted = i;
+    }
+    ImGui::PopID();
+  }
+  ApplyRowAction(action, acted, components);
+}
+
+RowAction ComponentTree::DrawOne(content::Component& component, size_t index, size_t count, const content::TypeLookup& types, const TypeChoices& choices) {
+  const std::shared_ptr<const content::ComponentType> type = content::FindComponentType(component.type);
+  const bool selected = Same(component.name, selected_);
+  const bool open = ImGui::TreeNodeEx("##component", ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_OpenOnDoubleClick | ImGuiTreeNodeFlags_AllowOverlap | ImGuiTreeNodeFlags_SpanAvailWidth | (selected ? ImGuiTreeNodeFlags_Selected : 0), "%s (%s)", component.name.c_str(), component.type.c_str());
+  // A click on its name puts the viewport's gizmo on it; its arrow, or a double click, opens and closes it.
+  if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen()) selected_ = component.name;
+  if (type && !type->help.empty()) ImGui::SetItemTooltip("%s", type->help.c_str());
+  ImGui::SameLine();
+  const RowAction action = RowButtons(index, count);
+  if (!open) return action;
+  if (BeginLabelTable("##fields")) {
+    LabelRow("Name");
+    widgets::InputString("##name", component.name);
+    LabelRow("Type");
+    if (ImGui::BeginCombo("##type", component.type.c_str())) {
+      for (const std::string& path : content::ComponentTypePaths()) {
+        if (ImGui::Selectable(path.c_str(), Same(path, component.type)) && !Same(path, component.type)) {
+          // Another type's values would only be problems.
+          component.type = path;
+          component.properties = nlohmann::json::object();
+        }
+      }
+      ImGui::EndCombo();
+    }
+    if (!type || type->transform) {
+      LabelRow("Position");
+      ImGui::DragScalarN("##position", ImGuiDataType_Double, component.transform.position.data(), 3, kTransformDragSpeed);
+      LabelRow("Rotation");
+      ImGui::DragScalarN("##rotation", ImGuiDataType_Double, component.transform.rotation.data(), 3, 1.0f);
+      ImGui::SetItemTooltip("Pitch, yaw and roll, in degrees");
+      LabelRow("Scale");
+      ImGui::DragScalarN("##scale", ImGuiDataType_Double, component.transform.scale.data(), 3, kTransformDragSpeed);
+    }
+    ImGui::EndTable();
+  }
+  // Its type's properties, each with a reset to the type's default once the class sets it.
+  if (type && !type->properties.empty() && ImGui::BeginTable("##properties", 3, ImGuiTableFlags_SizingFixedFit)) {
+    ImGui::TableSetupColumn("##name", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * kNameColumn);
+    ImGui::TableSetupColumn("##value", ImGuiTableColumnFlags_WidthStretch);
+    ImGui::TableSetupColumn("##reset", ImGuiTableColumnFlags_WidthFixed);
+    for (const Property& property : type->properties) {
+      ImGui::PushID(property.name.c_str());
+      const std::string key = KeyOf(component.properties, property.name);
+      nlohmann::json value = key.empty() ? property.value : component.properties[key];
+      ImGui::TableNextRow();
+      ImGui::TableNextColumn();
+      ImGui::AlignTextToFramePadding();
+      if (key.empty()) ImGui::TextUnformatted(property.name.c_str());
+      else ImGui::TextColored(kOverriddenColor, "%s", property.name.c_str());
+      ImGui::SetItemTooltip("%s%s%s", property.help.c_str(), property.help.empty() ? "" : "\n", content::Describe(property.type).c_str());
+      ImGui::TableNextColumn();
+      if (ValueField("##value", property.type, value, types, choices)) component.properties[key.empty() ? property.name : key] = value;
+      ImGui::TableNextColumn();
+      ImGui::BeginDisabled(key.empty());
+      if (glass::SmallButton("Reset")) component.properties.erase(key);
+      ImGui::EndDisabled();
+      ImGui::SetItemTooltip("Back to the component's default");
+      ImGui::PopID();
+    }
+    ImGui::EndTable();
+  }
+  Draw(component.children, types, choices);
+  if (glass::SmallButton("Add Child", glass::kCreate)) Add(component.children);
+  ImGui::SetItemTooltip("A component on this one: where it is, it is relative to this");
+  ImGui::TreePop();
+  return action;
+}
+
 // What a class's editor edits and undoes as one: the class's file, and an avatar class's own graph as its file keeps it
 // (docs/content_and_classes.md, Class graphs), empty until it's open.
 struct ClassDocument {
@@ -166,13 +273,14 @@ struct ClassDocument {
 };
 
 // A class's own file, and what it inherits. An avatar class's is laid out as a blueprint (own_graph.h): its viewport in
-// the Viewport tab with the class's details beside it, and its own graph.
+// the Viewport tab with the class's details beside it, and its own graph. A component class's has its graph too, with
+// its details in place of a viewport.
 class ClassEditor final : public DocumentEditor<ClassDocument> {
  public:
   ClassEditor(EditorHost& host, std::string path, ClassAsset asset) : DocumentEditor(host, std::move(path), {.asset = std::move(asset)}) {
     Resolve();
 #if REXFABRIC_WITH_NODE_EDITOR
-    if (IsAvatarClass()) OpenGraph();
+    if (HasOwnGraph()) OpenGraph();
 #endif
   }
 
@@ -181,7 +289,7 @@ class ClassEditor final : public DocumentEditor<ClassDocument> {
 
  protected:
   std::string Title() const override { return std::string(content::NameOf(path_)); }
-  float WidthFactor() const override { return IsAvatarClass() ? kAvatarEditorWidth : 1.0f; }
+  float WidthFactor() const override { return HasOwnGraph() ? kAvatarEditorWidth : 1.0f; }
   bool HoldsCanvas() const override { return HasGraph(); }
   void DrawContents() override;
 
@@ -193,13 +301,16 @@ class ClassEditor final : public DocumentEditor<ClassDocument> {
   void DrawInherited();
   void DrawOwn();
   // Avatars (docs/content_and_classes.md, Avatars): the backing, the inherited components and its own.
-  bool IsAvatarClass() const { return !avatar_.backing.empty() || !document_.asset.backing.empty() || !document_.asset.components.empty(); }
+  bool IsAvatarClass() const { return !IsComponentClass() && (!avatar_.backing.empty() || !document_.asset.backing.empty() || !document_.asset.components.empty()); }
+  // Component classes (docs/content_and_classes.md, Component classes): below Component, made as a component of an
+  // avatar, never an avatar of their own.
+  bool IsComponentClass() const { return !avatar_.game_class.empty() && content::IsA(avatar_.game_class, content::kComponentClass); }
+  // Avatar and component classes have their own graphs.
+  bool HasOwnGraph() const { return IsAvatarClass() || IsComponentClass(); }
   // The viewport (The viewport), beside the rest, of the class as it's being edited.
   void DrawViewport();
   content::AvatarValues PreviewValues() const;
   void DrawAvatar();
-  void DrawComponents(std::vector<content::Component>& components);
-  RowAction DrawComponent(content::Component& component, size_t index, size_t count);
   // Every component name the class and its ancestors take.
   bool NameTaken(const std::string& name) const;
   std::vector<EditorProblem> Problems();
@@ -207,8 +318,8 @@ class ClassEditor final : public DocumentEditor<ClassDocument> {
   // The avatar class's own graph beside its file, read, with a node of each of its avatars' events it lacks. Opened
   // with the class as saved, the graph as read is no change of its own.
   void OpenGraph();
-  // The blueprint layout: shown while the class is an avatar class with its graph open.
-  bool HasGraph() const { return graph_ != nullptr && IsAvatarClass(); }
+  // The blueprint layout: shown while the class is an avatar or component class with its graph open.
+  bool HasGraph() const { return graph_ != nullptr && HasOwnGraph(); }
   std::unique_ptr<OwnGraph> graph_;
 #else
   bool HasGraph() const { return false; }
@@ -220,7 +331,7 @@ class ClassEditor final : public DocumentEditor<ClassDocument> {
   std::string parent_problem_;
   TypeChoices choices_;
   std::unique_ptr<AvatarViewport> viewport_;
-  std::string selected_component_;  // the one of its own the viewport's gizmo is on
+  ComponentTree components_{[this](const std::string& name) { return NameTaken(name); }};
 };
 
 bool ClassEditor::Save() {
@@ -280,8 +391,8 @@ void ClassEditor::Resolve() {
 void ClassEditor::DrawContents() {
   if (resolved_parent_ != document_.asset.parent) Resolve();
 #if REXFABRIC_WITH_NODE_EDITOR
-  // A class that became an avatar class (a backing, a parent with one) gets its graph.
-  if (IsAvatarClass() && !graph_) OpenGraph();
+  // A class that became an avatar class (a backing, a parent with one) or a component class gets its graph.
+  if (HasOwnGraph() && !graph_) OpenGraph();
   if (HasGraph()) {
     // An undo of the editor's may have taken the graph somewhere else; then the canvas's light, the toolbar and the
     // problems over it, and the blueprint's tabs and panes.
@@ -289,7 +400,9 @@ void ClassEditor::DrawContents() {
     graph_->DrawBackdrop();
     DrawToolbar(CanUndo(), CanRedo());
     DrawProblems(Problems());
-    graph_->Draw([this] { DrawViewport(); }, [this] { DrawBody(); }, std::string(content::NameOf(path_)) + ".graph.lua, beside it");
+    std::function<void()> viewport;
+    if (!IsComponentClass()) viewport = [this] { DrawViewport(); };
+    graph_->Draw(viewport, [this] { DrawBody(); }, std::string(content::NameOf(path_)) + ".graph.lua, beside it");
     // A drag of a node or of the gizmo is one edit, kept when it's let go.
     if (!graph_->moving() && (!viewport_ || !viewport_->held())) Remember();
     return;
@@ -333,7 +446,7 @@ void ClassEditor::DrawViewport() {
   // Its thumbnail framing, kept beside the class's other keys; written back only when the toolbar changed it.
   const std::optional<content::ThumbnailView> stored = content::ReadThumbnailView(document_.asset.rest);
   std::optional<content::ThumbnailView> thumbnail = stored;
-  viewport_->Draw(ImGui::GetContentRegionAvail(), view, avatar_.components, document_.asset.components, selected_component_, &thumbnail);
+  viewport_->Draw(ImGui::GetContentRegionAvail(), view, avatar_.components, document_.asset.components, components_.selected(), &thumbnail);
   if (thumbnail != stored) content::WriteThumbnailView(document_.asset.rest, thumbnail);
 }
 
@@ -460,98 +573,10 @@ void ClassEditor::DrawAvatar() {
     };
     for (const content::Component& component : avatar_.components) list(component, 0);
   }
-  DrawComponents(document_.asset.components);
+  components_.Draw(document_.asset.components, host_.Types(), choices_);
   if (document_.asset.components.empty()) ImGui::TextDisabled("No components of its own yet");
-  if (glass::Button("Add Component", glass::kCreate)) {
-    const std::vector<std::string> types = content::ComponentTypePaths();
-    document_.asset.components.push_back({.name = FreeName(kNewComponentName, [this](const std::string& name) { return NameTaken(name); }), .type = types.empty() ? std::string() : types.front()});
-  }
+  if (glass::Button("Add Component", glass::kCreate)) components_.Add(document_.asset.components);
   ImGui::SetItemTooltip("A component of the avatar itself; Add Child puts one on another component");
-}
-
-void ClassEditor::DrawComponents(std::vector<content::Component>& components) {
-  size_t acted = 0;
-  RowAction action = RowAction::kNone;
-  for (size_t i = 0; i < components.size(); ++i) {
-    ImGui::PushID(static_cast<int>(i));
-    if (const RowAction pressed = DrawComponent(components[i], i, components.size()); pressed != RowAction::kNone) {
-      action = pressed;
-      acted = i;
-    }
-    ImGui::PopID();
-  }
-  ApplyRowAction(action, acted, components);
-}
-
-RowAction ClassEditor::DrawComponent(content::Component& component, size_t index, size_t count) {
-  const std::shared_ptr<const content::ComponentType> type = content::FindComponentType(component.type);
-  const bool selected = Same(component.name, selected_component_);
-  const bool open = ImGui::TreeNodeEx("##component", ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_OpenOnDoubleClick | ImGuiTreeNodeFlags_AllowOverlap | ImGuiTreeNodeFlags_SpanAvailWidth | (selected ? ImGuiTreeNodeFlags_Selected : 0), "%s (%s)", component.name.c_str(), component.type.c_str());
-  // A click on its name puts the viewport's gizmo on it; its arrow, or a double click, opens and closes it.
-  if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen()) selected_component_ = component.name;
-  if (type && !type->help.empty()) ImGui::SetItemTooltip("%s", type->help.c_str());
-  ImGui::SameLine();
-  const RowAction action = RowButtons(index, count);
-  if (!open) return action;
-  if (BeginLabelTable("##fields")) {
-    LabelRow("Name");
-    widgets::InputString("##name", component.name);
-    LabelRow("Type");
-    if (ImGui::BeginCombo("##type", component.type.c_str())) {
-      for (const std::string& path : content::ComponentTypePaths()) {
-        if (ImGui::Selectable(path.c_str(), Same(path, component.type)) && !Same(path, component.type)) {
-          // Another type's values would only be problems.
-          component.type = path;
-          component.properties = nlohmann::json::object();
-        }
-      }
-      ImGui::EndCombo();
-    }
-    if (!type || type->transform) {
-      LabelRow("Position");
-      ImGui::DragScalarN("##position", ImGuiDataType_Double, component.transform.position.data(), 3, kTransformDragSpeed);
-      LabelRow("Rotation");
-      ImGui::DragScalarN("##rotation", ImGuiDataType_Double, component.transform.rotation.data(), 3, 1.0f);
-      ImGui::SetItemTooltip("Pitch, yaw and roll, in degrees");
-      LabelRow("Scale");
-      ImGui::DragScalarN("##scale", ImGuiDataType_Double, component.transform.scale.data(), 3, kTransformDragSpeed);
-    }
-    ImGui::EndTable();
-  }
-  // Its type's properties, each with a reset to the type's default once the class sets it.
-  if (type && !type->properties.empty() && ImGui::BeginTable("##properties", 3, ImGuiTableFlags_SizingFixedFit)) {
-    ImGui::TableSetupColumn("##name", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * kNameColumn);
-    ImGui::TableSetupColumn("##value", ImGuiTableColumnFlags_WidthStretch);
-    ImGui::TableSetupColumn("##reset", ImGuiTableColumnFlags_WidthFixed);
-    for (const Property& property : type->properties) {
-      ImGui::PushID(property.name.c_str());
-      const std::string key = KeyOf(component.properties, property.name);
-      nlohmann::json value = key.empty() ? property.value : component.properties[key];
-      ImGui::TableNextRow();
-      ImGui::TableNextColumn();
-      ImGui::AlignTextToFramePadding();
-      if (key.empty()) ImGui::TextUnformatted(property.name.c_str());
-      else ImGui::TextColored(kOverriddenColor, "%s", property.name.c_str());
-      ImGui::SetItemTooltip("%s%s%s", property.help.c_str(), property.help.empty() ? "" : "\n", content::Describe(property.type).c_str());
-      ImGui::TableNextColumn();
-      if (ValueField("##value", property.type, value, host_.Types(), choices_)) component.properties[key.empty() ? property.name : key] = value;
-      ImGui::TableNextColumn();
-      ImGui::BeginDisabled(key.empty());
-      if (glass::SmallButton("Reset")) component.properties.erase(key);
-      ImGui::EndDisabled();
-      ImGui::SetItemTooltip("Back to the component's default");
-      ImGui::PopID();
-    }
-    ImGui::EndTable();
-  }
-  DrawComponents(component.children);
-  if (glass::SmallButton("Add Child", glass::kCreate)) {
-    const std::vector<std::string> types = content::ComponentTypePaths();
-    component.children.push_back({.name = FreeName(kNewComponentName, [this](const std::string& name) { return NameTaken(name); }), .type = types.empty() ? std::string() : types.front()});
-  }
-  ImGui::SetItemTooltip("A component on this one: where it is, it is relative to this");
-  ImGui::TreePop();
-  return action;
 }
 
 std::vector<EditorProblem> ClassEditor::Problems() {
@@ -1613,6 +1638,155 @@ std::vector<EditorProblem> MapEditEditor::Problems() {
   return problems;
 }
 
+// An avatar patch (docs/content_and_classes.md, Avatar patches): what it targets, the keys of the objects it adopts,
+// picked from the target's, and the components it puts on each, as a class's components are edited.
+class AvatarPatchEditor final : public DocumentEditor<content::AvatarPatchAsset> {
+ public:
+  AvatarPatchEditor(EditorHost& host, std::string path, content::AvatarPatchAsset asset) : DocumentEditor(host, std::move(path), std::move(asset)) { Resolve(); }
+
+  bool Save() override;
+  void ContentChanged() override { Resolve(); }
+
+ protected:
+  std::string Title() const override { return std::string(content::NameOf(path_)) + " (avatar patch)"; }
+  void DrawContents() override;
+
+ private:
+  // The target as the game declared it, kept while the patch names it.
+  void Resolve();
+  void DrawPatch();
+  void DrawKeys();
+  bool NameTaken(const std::string& name) const;
+  std::vector<EditorProblem> Problems();
+
+  std::optional<content::PatchTargetView> target_;
+  std::string resolved_target_;
+  TypeChoices choices_;
+  std::string filter_;
+  ComponentTree components_{[this](const std::string& name) { return NameTaken(name); }};
+};
+
+bool AvatarPatchEditor::Save() {
+  const std::optional<std::filesystem::path> file = File();
+  std::string error;
+  if (!file || !content::WriteAvatarPatchAsset(*file, document_, &error)) {
+    if (file) SetStatus(error, true);
+    return false;
+  }
+  MarkSaved();
+  host_.Saved(path_);
+  SavedStatus(!Problems().empty());
+  return true;
+}
+
+void AvatarPatchEditor::Resolve() {
+  resolved_target_ = document_.target;
+  target_ = content::FindPatchTarget(document_.target);
+  const ModInfo* mod = Mod();
+  choices_ = mod ? host_.Choices(mod->folder) : TypeChoices{};
+}
+
+void AvatarPatchEditor::DrawContents() {
+  if (!Same(resolved_target_, document_.target)) Resolve();
+  DrawToolbar(CanUndo(), CanRedo());
+  DrawProblems(Problems());
+  ImGui::BeginChild("##body");
+  DrawPatch();
+  DrawKeys();
+  ImGui::SeparatorText("Components");
+  ImGui::TextDisabled("Put on each object it adopts, as an avatar class's components are.");
+  components_.Draw(document_.components, host_.Types(), choices_);
+  if (document_.components.empty()) ImGui::TextDisabled("No components yet");
+  if (glass::Button("Add Component", glass::kCreate)) components_.Add(document_.components);
+  ImGui::SetItemTooltip("A component of each object it adopts; Add Child puts one on another component");
+  ImGui::EndChild();
+  Remember();
+}
+
+void AvatarPatchEditor::DrawPatch() {
+  ImGui::SeparatorText("Avatar patch");
+  if (!BeginLabelTable("##patch")) return;
+  LabelRow("Path");
+  ImGui::AlignTextToFramePadding();
+  ImGui::TextUnformatted(path_.c_str());
+  LabelRow("Target");
+  ImGui::SetNextItemWidth(-FLT_MIN);
+  if (ImGui::BeginCombo("##target", document_.target.empty() ? "Pick a target" : document_.target.c_str())) {
+    for (const std::string& kind : content::PatchTargetKinds()) {
+      // Another target's keys would only be problems.
+      if (ImGui::Selectable(kind.c_str(), Same(kind, document_.target)) && !Same(kind, document_.target)) {
+        document_.target = kind;
+        document_.keys.clear();
+      }
+    }
+    ImGui::EndCombo();
+  }
+  ImGui::SetItemTooltip("%s", target_ && !target_->help.empty() ? target_->help.c_str() : "What kind of the game's objects it adopts");
+  LabelRow("Help");
+  widgets::InputStringMultiline("##help", document_.help, ImVec2(-FLT_MIN, ImGui::GetTextLineHeight() * 2.0f));
+  ImGui::EndTable();
+  if (target_) ImGui::TextDisabled("Each object it adopts is an avatar of %s while it's in the world.", target_->for_class.c_str());
+}
+
+void AvatarPatchEditor::DrawKeys() {
+  ImGui::SeparatorText("Objects");
+  if (!target_) {
+    ImGui::TextDisabled("Pick a target to pick its objects");
+    return;
+  }
+  // The ones it names, each with its remove.
+  std::optional<size_t> removed;
+  for (size_t i = 0; i < document_.keys.size(); ++i) {
+    ImGui::PushID(static_cast<int>(i));
+    if (glass::SmallButton("Remove")) removed = i;
+    ImGui::SameLine();
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted(document_.keys[i].c_str());
+    ImGui::PopID();
+  }
+  if (removed) document_.keys.erase(document_.keys.begin() + static_cast<std::ptrdiff_t>(*removed));
+  if (document_.keys.empty()) ImGui::TextDisabled("None yet: it adopts nothing");
+  // The target's others, found by what's typed.
+  ImGui::SetNextItemWidth(-FLT_MIN);
+  widgets::InputString("##filter", filter_, 0, "Find one to add");
+  if (filter_.empty()) return;
+  const std::string wanted = Lower(filter_);
+  ImGui::BeginChild("##offered", ImVec2(0.0f, ImGui::GetTextLineHeightWithSpacing() * 8.0f), ImGuiChildFlags_Borders);
+  for (const std::string& key : target_->keys) {
+    if (Lower(key).find(wanted) == std::string::npos) continue;
+    if (std::any_of(document_.keys.begin(), document_.keys.end(), [&key](const std::string& named) { return Same(named, key); })) continue;
+    if (ImGui::Selectable(key.c_str())) document_.keys.push_back(key);
+  }
+  ImGui::EndChild();
+}
+
+bool AvatarPatchEditor::NameTaken(const std::string& name) const {
+  std::vector<std::string> names;
+  CollectNames(document_.components, names);
+  return std::any_of(names.begin(), names.end(), [&name](const std::string& taken) { return Same(taken, name); });
+}
+
+std::vector<EditorProblem> AvatarPatchEditor::Problems() {
+  std::vector<EditorProblem> problems;
+  if (document_.target.empty()) {
+    problems.push_back({"It targets nothing: pick a target"});
+    return problems;
+  }
+  if (!target_) {
+    problems.push_back({"The game has no patch target " + document_.target});
+    return problems;
+  }
+  if (document_.keys.empty()) problems.push_back({"It names no objects, so it adopts none"});
+  for (const std::string& key : document_.keys) {
+    if (std::none_of(target_->keys.begin(), target_->keys.end(), [&key](const std::string& known) { return Same(known, key); })) problems.push_back({"The game has no " + document_.target + " " + key, "Remove it", [this, key] { std::erase(document_.keys, key); }});
+  }
+  if (document_.components.empty()) problems.push_back({"It has no components, so it does nothing to what it adopts"});
+  std::vector<std::string> taken;
+  std::vector<content::Component> checked = document_.components;
+  if (std::string why; !content::CheckComponents(checked, taken, &why)) problems.push_back({"Components: " + why});
+  return problems;
+}
+
 // A material: its type, the values it gives the type's properties, and the game's preview of it in a viewport, which
 // shows it as the editor has it, saved or not (docs/content_and_classes.md, Materials).
 class MaterialEditor final : public DocumentEditor<content::MaterialAsset> {
@@ -2217,6 +2391,12 @@ std::unique_ptr<AssetEditor> OpenMapEditEditor(EditorHost& host, const std::stri
   const ModInfo* mod = host.model().mods().Find(content::ModOf(path));
   std::optional<content::MapEditAsset> asset = mod ? content::ReadMapEditAsset(content::AssetFile(*mod, path), nullptr) : std::nullopt;
   return asset ? std::make_unique<MapEditEditor>(host, path, std::move(*asset)) : nullptr;
+}
+
+std::unique_ptr<AssetEditor> OpenAvatarPatchEditor(EditorHost& host, const std::string& path) {
+  const ModInfo* mod = host.model().mods().Find(content::ModOf(path));
+  std::optional<content::AvatarPatchAsset> asset = mod ? content::ReadAvatarPatchAsset(content::AssetFile(*mod, path), nullptr) : std::nullopt;
+  return asset ? std::make_unique<AvatarPatchEditor>(host, path, std::move(*asset)) : nullptr;
 }
 
 std::unique_ptr<AssetEditor> OpenLanguageEditor(EditorHost& host, const std::string& path) {

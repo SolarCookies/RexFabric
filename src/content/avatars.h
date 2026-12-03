@@ -18,6 +18,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -26,12 +27,17 @@
 #include <nlohmann/json.hpp>
 #include <rexfabric/content.h>
 
+#include "components.h"
+
 namespace rexfabric::content {
 
 // An avatar as it is now.
 struct AvatarView {
   uint32_t id = 0;
   std::string path;  // its class
+  // For a component's id (content.h, kComponentAttached): the avatar it's on; its view is otherwise its avatar's, its
+  // class its type and its place its own. 0 for an avatar.
+  uint32_t owner = 0;
   Transform at;
   Object object;  // the game's object its backing is, or none
   bool saved = false;  // saved with its world (SetAvatarSaved)
@@ -40,6 +46,11 @@ struct AvatarView {
 // Spawns an avatar of the class at `at`; its id, or 0 with `why`: a class that isn't an avatar class, or a backing or
 // component that refused.
 uint32_t SpawnAvatar(std::string_view path, const Transform& at, std::string* why);
+// Adopts one of the game's objects (an avatar patch's, patches.h) as an avatar of `path`, a game class, with
+// `components`, through `backing`: its `make` is never called, its `remove` leaves the object be, and `handle` is what
+// its other functions are given. Its id, or 0 with `why` when `where` finds it gone. An adopted avatar stays through a
+// reload of the scripts, as a saved one does, and is never saved with its world.
+uint32_t AdoptAvatar(std::string_view path, std::shared_ptr<const BackingDecl> backing, uint64_t handle, const std::vector<Component>& components, std::string* why);
 // Removes it; false for one that isn't there.
 bool RemoveAvatar(uint32_t id);
 // Removes every avatar but the saved ones, as a reload of the mods' scripts does: they're gone at once, and detached and
@@ -50,7 +61,8 @@ bool MoveAvatar(uint32_t id, const Transform& to, std::string* why);
 
 std::optional<AvatarView> FindAvatar(uint32_t id);
 // The class of an avatar that's there (removed or gone with its world, it isn't), or empty: cheaper than FindAvatar,
-// as it asks the game nothing.
+// as it asks the game nothing. For a component's id, its type (a component class or the game's type). FindAvatar,
+// AvatarValue and SetAvatarValue take a component's id too, its values being the component's.
 std::string ClassOfAvatar(uint32_t id);
 // Every avatar of the class or a class below it, every one for an empty path, oldest first.
 std::vector<uint32_t> AvatarsOf(std::string_view path);
@@ -78,7 +90,7 @@ bool SetComponentValue(uint32_t id, std::string_view component, std::string_view
 bool WentWithItsWorld(uint32_t id);
 
 // Whether the avatar is saved with its world (content.h, WorldSaveData): spawned again where it was when the world it's
-// in loads from the game's save. False for one that isn't there.
+// in loads from the game's save. False for one that isn't there, and for an adopted one (AdoptAvatar).
 bool SetAvatarSaved(uint32_t id, bool saved);
 
 // A saved avatar as its world's save keeps it: its class, where it is, and the values it has that its class doesn't

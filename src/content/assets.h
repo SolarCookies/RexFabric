@@ -32,7 +32,7 @@ inline constexpr std::string_view kAssetExtension = ".json";
 
 // What an asset file holds, by its "asset". Files of kinds RexFabric doesn't know are kOther.
 // kGame is an asset of one of the game's asset types (game_assets.h), the type in AssetInfo::type.
-enum class AssetKind { kClass, kEnum, kStruct, kTable, kLanguage, kTexture, kMapEdit, kMaterial, kMesh, kWorld, kGame, kOther };
+enum class AssetKind { kClass, kEnum, kStruct, kTable, kLanguage, kTexture, kMapEdit, kMaterial, kMesh, kWorld, kAvatarPatch, kGame, kOther };
 
 struct AssetInfo {
   std::string path;  // "MyMod/Garden/Rock"
@@ -167,6 +167,19 @@ struct MapEditAsset {
   bool operator==(const MapEditAsset& other) const = default;
 };
 
+// An avatar patch (docs/content_and_classes.md, Avatar patches), an asset of the class AvatarPatch: components put on
+// the game's own objects, each object one of the target's kind (content.h, PatchTargetDecl: "tag") with one of its keys
+// ("Fruit_apple"), as long as it's there.
+struct AvatarPatchAsset {
+  std::string target;
+  std::vector<std::string> keys;
+  std::string help;
+  std::vector<Component> components;
+  nlohmann::json rest = nlohmann::json::object();
+
+  bool operator==(const AvatarPatchAsset& other) const = default;
+};
+
 // A material (docs/content_and_classes.md, Materials), an asset of the class Material: one of the game's material
 // types, the values it gives the type's properties (a texture by its slot, a colour), and what the editor previews it
 // on.
@@ -237,6 +250,8 @@ bool WriteWorldAsset(const std::filesystem::path& file, const WorldAsset& asset,
 
 std::optional<MapEditAsset> ReadMapEditAsset(const std::filesystem::path& file, std::string* error);
 bool WriteMapEditAsset(const std::filesystem::path& file, const MapEditAsset& asset, std::string* error);
+std::optional<AvatarPatchAsset> ReadAvatarPatchAsset(const std::filesystem::path& file, std::string* error);
+bool WriteAvatarPatchAsset(const std::filesystem::path& file, const AvatarPatchAsset& asset, std::string* error);
 std::optional<MaterialAsset> ReadMaterialAsset(const std::filesystem::path& file, std::string* error);
 bool WriteMaterialAsset(const std::filesystem::path& file, const MaterialAsset& asset, std::string* error);
 
@@ -274,6 +289,7 @@ bool CreateStruct(const ModInfo& mod, std::string_view folder, std::string_view 
 bool CreateTable(const ModInfo& mod, std::string_view folder, std::string_view name, std::string_view row, std::string* error);
 bool CreateLanguage(const ModInfo& mod, std::string_view folder, std::string_view name, std::string_view language, std::string* error);
 bool CreateMapEdit(const ModInfo& mod, std::string_view folder, std::string_view name, std::string_view world, std::string* error);
+bool CreateAvatarPatch(const ModInfo& mod, std::string_view folder, std::string_view name, std::string_view target, std::string* error);
 bool CreateMaterial(const ModInfo& mod, std::string_view folder, std::string_view name, std::string_view type, std::string* error);
 // A new texture of the picture at `source`, which is copied in beside it.
 bool CreateTexture(const ModInfo& mod, std::string_view folder, std::string_view name, const std::filesystem::path& source, std::string* error);

@@ -313,6 +313,7 @@ bool IsClassEvent(const Node& node);
 // The event a class event node stands for: "avatar_tick".
 std::string ClassEventOf(const Node& node);
 // The node types of every event an avatar of a class below `game_class` has: RexFabric's own, then its game classes'.
+// A component class's (`game_class` Component or below it) are RexFabric's events of components.
 std::vector<std::string> ClassEventNodes(std::string_view game_class);
 // Writes a class event's handler: rex.content.on_class(Class, event, function(Self, params) chain end), `convert`
 // writing what readies the params first. A ghost (nothing linked to it) writes nothing.

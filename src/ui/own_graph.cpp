@@ -67,7 +67,13 @@ void OwnGraph::Draw(const std::function<void()>& viewport, const std::function<v
   const float font = ImGui::GetFontSize();
   if (sidebar_width_ == 0.0f) sidebar_width_ = font * kSidebarWidth;
   if (details_width_ == 0.0f) details_width_ = font * kDetailsWidth;
-  DrawTabs();
+  DrawTabs(static_cast<bool>(viewport));
+  if (tab_ == Tab::kViewport && !viewport) {
+    glass::BeginChild("##details", ImVec2(0.0f, 0.0f), ImGuiChildFlags_AlwaysUseWindowPadding, 0, kPaneTint);
+    details();
+    ImGui::EndChild();
+    return;
+  }
   // The graph's lists only beside the graph, as a blueprint's My Blueprint panel is.
   if (tab_ != Tab::kViewport) {
     glass::BeginChild("##left", ImVec2(sidebar_width_, 0.0f), ImGuiChildFlags_AlwaysUseWindowPadding, 0, kPaneTint);
@@ -98,14 +104,14 @@ void OwnGraph::Draw(const std::function<void()>& viewport, const std::function<v
   ImGui::EndChild();
 }
 
-void OwnGraph::DrawTabs() {
+void OwnGraph::DrawTabs(bool has_viewport) {
   if (!ImGui::BeginTabBar("##views")) return;
   const auto tab = [this](const char* label, Tab which) {
     if (!ImGui::BeginTabItem(label)) return;
     tab_ = which;
     ImGui::EndTabItem();
   };
-  tab("Viewport", Tab::kViewport);
+  tab(has_viewport ? "Viewport###first" : "Details###first", Tab::kViewport);
   tab("Event Graph", Tab::kGraph);
   tab("Lua", Tab::kLua);
   ImGui::EndTabBar();

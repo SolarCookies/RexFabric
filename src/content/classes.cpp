@@ -14,6 +14,7 @@
 #include "game_texts.h"
 #include "localisation.h"
 #include "map_edits.h"
+#include "patches.h"
 #include "materials.h"
 #include "game_assets.h"
 #include "tables.h"
@@ -85,6 +86,13 @@ struct Registry {
     world.parent = std::string(kObject);
     world.help = "One of the game's worlds as a mod changes it: its base, with this world's map edits besides its own";
     Add(std::move(world));
+    // The class every component type is below: the game's types are classes below it, and mods' component classes
+    // below those (Component classes).
+    Class component;
+    component.path = std::string(kComponentClass);
+    component.parent = std::string(kObject);
+    component.help = "A part of an avatar that does something where it is: one of the game's component types, or a mod's class below one";
+    Add(std::move(component));
     declared = classes.size();
   }
 
@@ -129,6 +137,38 @@ struct Registry {
     std::vector<const Class*> chain;
     for (const Class* at = Find(path); at && chain.size() <= classes.size(); at = at->parent.empty() ? nullptr : Find(at->parent)) chain.push_back(at);
     return chain;
+  }
+
+  // Every property the class has, its ancestors' first, each with the nearest value along the chain and the class
+  // it's from.
+  std::vector<Property> PropertiesOf(std::string_view path) const {
+    const std::vector<const Class*> chain = Chain(path);
+    std::vector<Property> properties;
+    for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
+      for (const Property& property : (*it)->properties) properties.push_back(property);
+    }
+    for (Property& property : properties) {
+      property.value_from = property.declared_by;
+      for (const Class* at : chain) {
+        if (const auto set = at->defaults.find(property.name); set != at->defaults.end()) {
+          property.value = *set;
+          property.value_from = at->path;
+          break;
+        }
+        if (at->path == property.declared_by) break;
+      }
+    }
+    return properties;
+  }
+
+  // A component type or class as a component's type, for checking a class's components under the lock.
+  std::shared_ptr<const ComponentType> ComponentTypeOf(std::string_view path) const {
+    const std::vector<const Class*> chain = Chain(path);
+    const bool component = std::any_of(chain.begin(), chain.end(), [](const Class* at) { return at->path == kComponentClass; });
+    if (chain.empty() || !component || chain.front()->path == kComponentClass) return nullptr;
+    std::vector<std::string> ancestry;
+    for (const Class* at : chain) ancestry.push_back(at->path);
+    return ComponentClassType(chain.front()->path, chain.front()->help, ancestry, PropertiesOf(path));
   }
 
   const Property* FindProperty(std::string_view path, std::string_view name) const {
@@ -227,7 +267,7 @@ bool AddAvatarParts(const Registry& registry, Pending& pending, std::string* why
       collect(inherited);
     }
   }
-  if (!CheckComponents(*components, taken, why)) return false;
+  if (!CheckComponents(*components, taken, [&registry](std::string_view path) { return registry.ComponentTypeOf(path); }, why)) return false;
   added.components = std::move(*components);
   return true;
 }
@@ -291,6 +331,22 @@ bool AddPending(Registry& registry, Pending& pending) {
   }
   registry.Add(std::move(added));
   return true;
+}
+
+// Whether a class's components name a class still waiting to load (a component class of the same mod), which it waits
+// for.
+bool NamesWaiting(const Pending& pending, const std::vector<Pending>& waiting) {
+  const std::function<bool(const nlohmann::json&)> names = [&](const nlohmann::json& list) {
+    if (!list.is_array()) return false;
+    for (const nlohmann::json& entry : list) {
+      if (!entry.is_object()) continue;
+      const std::string type = Lower(entry.value("type", std::string()));
+      if (std::any_of(waiting.begin(), waiting.end(), [&](const Pending& other) { return &other != &pending && Lower(other.added.path) == type; })) return true;
+      if (names(entry.value("children", nlohmann::json::array()))) return true;
+    }
+    return false;
+  };
+  return names(pending.components);
 }
 
 // Every class asset under the mod's content folder, with its path; bad names are logged and skipped.
@@ -436,7 +492,7 @@ void LoadModContent(const std::vector<ModInfo>& mods) {
           it = pending.erase(it);
           continue;
         }
-        if (!registry.Find(it->added.parent)) {
+        if (!registry.Find(it->added.parent) || NamesWaiting(*it, pending)) {
           ++it;
           continue;
         }
@@ -445,14 +501,15 @@ void LoadModContent(const std::vector<ModInfo>& mods) {
         progress = true;
       }
     }
-    for (const Pending& left : pending) RF_WARN("content: [{}] {}: its parent {} isn't a class (or its parents go round in a circle)", mod.folder, left.added.path, left.added.parent);
+    for (const Pending& left : pending) RF_WARN("content: [{}] {}: its parent {} isn't a class, or its parents or its components' classes go round in a circle", mod.folder, left.added.path, left.added.parent);
   }
   RF_INFO("content: {} classes, {} of them from mods", registry.classes.size(), registry.classes.size() - registry.declared);
   lock.unlock();
   LoadMaterials(mods);
   LoadGameAssets(mods);
-  // Last, as their spawns name the classes.
+  // Last, as their spawns and components name the classes.
   LoadMapEdits(mods);
+  LoadPatches(mods);
 }
 
 std::optional<std::filesystem::path> LoadedModDir(std::string_view folder) {
@@ -495,24 +552,7 @@ std::vector<std::string> AncestryOf(std::string_view path) {
 std::vector<Property> Properties(std::string_view path) {
   Registry& registry = Get();
   std::shared_lock lock(registry.mutex);
-  std::vector<const Class*> chain = registry.Chain(path);
-  std::vector<Property> properties;
-  for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
-    for (const Property& property : (*it)->properties) properties.push_back(property);
-  }
-  // Each with the nearest value along the chain, the class's own first, and the class it's from.
-  for (Property& property : properties) {
-    property.value_from = property.declared_by;
-    for (const Class* at : chain) {
-      if (const auto set = at->defaults.find(property.name); set != at->defaults.end()) {
-        property.value = *set;
-        property.value_from = at->path;
-        break;
-      }
-      if (at->path == property.declared_by) break;
-    }
-  }
-  return properties;
+  return registry.PropertiesOf(path);
 }
 
 std::optional<nlohmann::json> Default(std::string_view path, std::string_view property) {
@@ -593,7 +633,13 @@ std::optional<DeclaredClassEvent> FindClassEvent(std::string_view event) {
   return std::nullopt;
 }
 
-bool IsAvatarEvent(std::string_view event) { return event == kAvatarSpawned || event == kAvatarTick || event == kAvatarRemoved || FindClassEvent(event).has_value(); }
+bool IsAvatarEvent(std::string_view event) {
+  return event == kAvatarSpawned || event == kAvatarTick || event == kAvatarRemoved || IsComponentEvent(event) || FindClassEvent(event).has_value();
+}
+
+bool IsComponentEvent(std::string_view event) { return event == kComponentAttached || event == kComponentTick || event == kComponentDetached; }
+
+bool IsComponentClass(std::string_view path) { return Lower(path) != Lower(kComponentClass) && IsA(path, kComponentClass); }
 
 bool MayReference(std::string_view from, std::string_view path, std::string* why) {
   Registry& registry = Get();

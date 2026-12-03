@@ -78,6 +78,10 @@ std::optional<DeclaredClassEvent> FindClassEvent(std::string_view event);
 // Whether an event is fired with an avatar's id first, which Lua gets as the avatar: RexFabric's own avatar events, and
 // every class event a game class declares.
 bool IsAvatarEvent(std::string_view event);
+// Whether an event is one of RexFabric's own of components (content.h, kComponentAttached), fired with a component's id.
+bool IsComponentEvent(std::string_view event);
+// Whether a class is a component type or a component class: below Component (content.h, kComponentClass).
+bool IsComponentClass(std::string_view path);
 
 // Whether the mod `from` may use what `path` names: a path of RexFabric or the game, of `from` itself, or of a mod
 // it depends on. `from` empty (the game, a native caller) may use anything. Otherwise `why` says which dependency

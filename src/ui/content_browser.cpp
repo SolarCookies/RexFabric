@@ -14,6 +14,7 @@
 #include "../content/game_texts.h"
 #include "../content/localisation.h"
 #include "../content/map_edits.h"
+#include "../content/patches.h"
 #include "../content/materials.h"
 #include "../content/game_assets.h"
 #include "../content/tables.h"
@@ -73,6 +74,7 @@ constexpr ImVec4 kMeshColor{0.95f, 0.7f, 0.45f, 1.0f};
 constexpr ImVec4 kWorldColor{0.35f, 0.75f, 0.95f, 1.0f};
 constexpr ImVec4 kLandColor{0.45f, 0.8f, 0.4f, 1.0f};
 constexpr ImVec4 kPinColor{0.95f, 0.35f, 0.3f, 1.0f};
+constexpr ImVec4 kPatchColor{0.95f, 0.55f, 0.4f, 1.0f};
 
 rex::hid::IInputSystem* GuestInput() { return REX_INTERFACE(rex::hid::IInputSystem); }
 
@@ -212,6 +214,7 @@ ContentBrowserWindow::TileKind ContentBrowserWindow::KindOf(std::string_view pat
     case AssetKind::kMaterial: return TileKind::kMaterial;
     case AssetKind::kMesh: return TileKind::kMesh;
     case AssetKind::kWorld: return TileKind::kWorld;
+    case AssetKind::kAvatarPatch: return TileKind::kAvatarPatch;
     case AssetKind::kGame: return TileKind::kGameAsset;
     case AssetKind::kOther: return TileKind::kOther;
   }
@@ -472,6 +475,7 @@ std::vector<ContentBrowserWindow::Tile> ContentBrowserWindow::Tiles() const {
       case AssetKind::kMaterial: return std::string("Material");
       case AssetKind::kMesh: return std::string("Mesh");
       case AssetKind::kWorld: return std::string("World");
+      case AssetKind::kAvatarPatch: return std::string("Avatar patch");
       case AssetKind::kGame: {
         const std::shared_ptr<const content::AssetType> type = content::FindAssetType(asset.type);
         return type ? type->label : std::string("Game asset");
@@ -790,6 +794,24 @@ void ContentBrowserWindow::DrawGlyph(const Tile& tile, const ImVec2& min, float 
       draw->AddTriangleFilled(ImVec2(pin.x - h * 0.11f, pin.y + h * 0.06f), ImVec2(pin.x + h * 0.11f, pin.y + h * 0.06f), ImVec2(pin.x, pin.y + h * 0.36f), Shade(kPinColor, 1.0f, alpha));
       break;
     }
+    case TileKind::kAvatarPatch: {
+      // A sewn on patch: its cloth, and a stitch around its edge.
+      const float s = height * 0.5f;
+      const ImVec2 at(center.x - s * 0.5f, center.y - s * 0.5f);
+      draw->AddRectFilled(at, ImVec2(at.x + s, at.y + s), Shade(kPatchColor, 1.0f, alpha), s * 0.18f);
+      const float inset = s * 0.12f;
+      const float stitch = s * 0.08f;
+      const ImU32 thread = Shade(kPatchColor, 0.45f, alpha);
+      for (float x = at.x + inset; x + stitch <= at.x + s - inset; x += stitch * 2.0f) {
+        draw->AddLine(ImVec2(x, at.y + inset), ImVec2(x + stitch, at.y + inset), thread, s * 0.04f);
+        draw->AddLine(ImVec2(x, at.y + s - inset), ImVec2(x + stitch, at.y + s - inset), thread, s * 0.04f);
+      }
+      for (float y = at.y + inset; y + stitch <= at.y + s - inset; y += stitch * 2.0f) {
+        draw->AddLine(ImVec2(at.x + inset, y), ImVec2(at.x + inset, y + stitch), thread, s * 0.04f);
+        draw->AddLine(ImVec2(at.x + s - inset, y), ImVec2(at.x + s - inset, y + stitch), thread, s * 0.04f);
+      }
+      break;
+    }
     case TileKind::kMaterial: {
       // A shaded ball: its colour, darker below, a highlight up and to the left.
       const float r = height * 0.27f;
@@ -924,6 +946,7 @@ void ContentBrowserWindow::OpenEditor(const std::string& path, TileKind kind) {
     case TileKind::kLanguage: editor = OpenLanguageEditor(*this, path); break;
     case TileKind::kTexture: editor = OpenTextureEditor(*this, path); break;
     case TileKind::kMapEdit: editor = OpenMapEditEditor(*this, path); break;
+    case TileKind::kAvatarPatch: editor = OpenAvatarPatchEditor(*this, path); break;
     case TileKind::kMaterial: editor = OpenMaterialEditor(*this, path); break;
     case TileKind::kMesh: editor = OpenMeshEditor(*this, path); break;
     case TileKind::kWorld: editor = OpenWorldEditor(*this, path); break;
@@ -961,6 +984,7 @@ void ContentBrowserWindow::Open(const Tile& tile) {
     case TileKind::kLanguage:
     case TileKind::kTexture:
     case TileKind::kMapEdit:
+    case TileKind::kAvatarPatch:
     case TileKind::kMaterial:
     case TileKind::kMesh:
     case TileKind::kGameAsset:
@@ -1040,6 +1064,8 @@ void ContentBrowserWindow::AskFor(Ask ask, std::string target, std::string text,
   if (ask == Ask::kNewMapEdit) ask_parent_ = !content::CurrentWorld().empty() ? content::CurrentWorld() : content::Worlds().empty() ? std::string() : content::Worlds().front().path;
   // A material starts as the game's first material type.
   if (ask == Ask::kNewMaterial) ask_parent_ = content::MaterialTypePaths().empty() ? std::string() : content::MaterialTypePaths().front();
+  // An avatar patch starts on the game's first target.
+  if (ask == Ask::kNewAvatarPatch) ask_parent_ = content::PatchTargetKinds().empty() ? std::string() : content::PatchTargetKinds().front();
   // A world starts on the game's first world.
   if (ask == Ask::kNewWorld) ask_parent_ = content::Worlds().empty() ? std::string() : content::Worlds().front().path;
   // A game asset's fields it's created with start at their defaults.
@@ -1073,6 +1099,7 @@ std::string ContentBrowserWindow::AskTitle() const {
     case Ask::kNewMapEdit: return "New Map Edit";
     case Ask::kNewMaterial: return "New Material";
     case Ask::kNewWorld: return "New World";
+    case Ask::kNewAvatarPatch: return "New Avatar Patch";
     case Ask::kNewGameAsset: return "New Asset";
     case Ask::kImportImage: return "Import Image";
     case Ask::kImportMesh: return "Import Mesh";
@@ -1183,6 +1210,20 @@ void ContentBrowserWindow::DrawPopups() {
       ImGui::SetItemTooltip("The world it changes: its edits are made each time the game enters it");
       if (problem.empty() && ask_parent_.empty()) problem = "Pick the world it changes";
     }
+    if (ask_ == Ask::kNewAvatarPatch) {
+      ImGui::AlignTextToFramePadding();
+      ImGui::TextUnformatted("Of");
+      ImGui::SameLine();
+      ImGui::SetNextItemWidth(-FLT_MIN);
+      if (ImGui::BeginCombo("##patch_target", ask_parent_.empty() ? "Pick a target" : ask_parent_.c_str())) {
+        for (const std::string& kind : content::PatchTargetKinds()) {
+          if (ImGui::Selectable(kind.c_str(), kind == ask_parent_)) ask_parent_ = kind;
+        }
+        ImGui::EndCombo();
+      }
+      ImGui::SetItemTooltip("The kind of the game's objects it adopts: its objects are picked by this kind's keys");
+      if (problem.empty() && ask_parent_.empty()) problem = "Pick what it targets";
+    }
     if (ask_ == Ask::kNewMaterial) {
       ImGui::AlignTextToFramePadding();
       ImGui::TextUnformatted("Of");
@@ -1242,6 +1283,7 @@ void ContentBrowserWindow::DrawPopups() {
       if (ask_ == Ask::kNewTable) CreateTable(ask_text_, ask_parent_);
       if (ask_ == Ask::kNewLanguage) CreateLanguage(ask_text_, ask_parent_);
       if (ask_ == Ask::kNewMapEdit) CreateMapEdit(ask_text_, ask_parent_);
+      if (ask_ == Ask::kNewAvatarPatch) CreateAvatarPatch(ask_text_, ask_parent_);
       if (ask_ == Ask::kNewMaterial) CreateMaterial(ask_text_, ask_parent_);
       if (ask_ == Ask::kNewWorld) CreateWorld(ask_text_, ask_parent_);
       if (ask_ == Ask::kNewGameAsset) CreateGameAsset(ask_text_);
@@ -1366,6 +1408,21 @@ void ContentBrowserWindow::CreateMapEdit(const std::string& name, const std::str
   SetStatus("Made " + path);
 }
 
+void ContentBrowserWindow::CreateAvatarPatch(const std::string& name, const std::string& target) {
+  const ModInfo* mod = ModOf(ask_target_);
+  std::string error;
+  if (!mod || !content::CreateAvatarPatch(*mod, ask_target_, name, target, &error)) {
+    SetStatus(error, true);
+    return;
+  }
+  const std::string path = ask_target_ + "/" + name;
+  Saved(path);
+  Refresh();
+  selected_ = path;
+  OpenEditor(path, TileKind::kAvatarPatch);
+  SetStatus("Made " + path);
+}
+
 void ContentBrowserWindow::CreateWorld(const std::string& name, const std::string& base) {
   const ModInfo* mod = ModOf(ask_target_);
   std::string error;
@@ -1400,6 +1457,7 @@ void ContentBrowserWindow::DrawNewItems(const std::string& folder, bool enabled)
   if (ImGui::MenuItem("New Folder...", nullptr, false, enabled)) AskFor(Ask::kNewFolder, folder, "NewFolder");
   const bool worlds = !content::Worlds().empty();
   const bool materials = !content::MaterialTypePaths().empty();
+  const bool patches = !content::PatchTargetKinds().empty();
   // RexFabric's own submenus first, then the game's categories in the order its types first name them, then Other.
   struct Category {
     std::string name;
@@ -1423,8 +1481,9 @@ void ContentBrowserWindow::DrawNewItems(const std::string& folder, bool enabled)
   for (const Category& category : categories) {
     const bool basic = category.name == kBasicCategory;
     const bool advanced = category.name == kAdvancedCategory;
-    // Whether it has entries of RexFabric's own: Advanced's are there only where the game has worlds or materials.
-    const bool own = basic || (advanced && (worlds || materials));
+    // Whether it has entries of RexFabric's own: Advanced's are there only where the game has worlds, materials or
+    // patch targets.
+    const bool own = basic || (advanced && (worlds || materials || patches));
     if (!own && category.types.empty()) continue;
     if (!ImGui::BeginMenu(category.name.c_str(), enabled)) continue;
     if (basic) {
@@ -1440,6 +1499,7 @@ void ContentBrowserWindow::DrawNewItems(const std::string& folder, bool enabled)
         item("New World...", Ask::kNewWorld, "NewWorld");
       }
       if (materials) item("New Material...", Ask::kNewMaterial, "NewMaterial");
+      if (patches) item("New Avatar Patch...", Ask::kNewAvatarPatch, "NewAvatarPatch");
     }
     if (own && !category.types.empty()) ImGui::Separator();
     for (const auto& type : category.types) {

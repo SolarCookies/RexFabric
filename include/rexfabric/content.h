@@ -293,6 +293,34 @@ struct BackingDecl {
 // path, a taken one, an unknown class or a missing function.
 bool DeclareBacking(BackingDecl decl);
 
+// Avatar patches (docs/content_and_classes.md, Avatar patches): a mod's components put on the game's own objects,
+// which RexFabric adopts as avatars without making or removing anything of the game's. The game declares what a patch
+// can target, a kind of key its objects have ("tag": an object's tag's name), and says when an object with keys of
+// that kind enters the world and leaves it. Each loaded patch naming one of an object's keys gives it an avatar of its
+// own, of the target's game class, with the patch's components; those avatars go when the object does.
+struct PatchTargetDecl {
+  // What a patch's file names it by ("tag").
+  std::string kind;
+  std::string help;
+  // The game class the objects are ("TiP/Avatar"): the class of the avatars adopting them.
+  std::string for_class;
+  // Every key there is, for the patch editor's picker.
+  std::function<std::vector<std::string>()> keys;
+  // Where the object is now, into `at`; false once it's gone from the world.
+  std::function<bool(const Object& object, Transform& at)> where;
+};
+
+// Declares one. Before rexfabric::Start; false (logged) for a taken kind, an unknown class or a missing function.
+bool DeclarePatchTarget(PatchTargetDecl decl);
+// The kinds the game declared, in order.
+std::vector<std::string> PatchTargetKinds();
+// One of the game's objects is in the world with these keys of a target's kind: the patches naming one of them adopt it
+// on the next tick. Saying it again with other keys adopts it again as they say. Any thread.
+void ObjectEntered(std::string_view kind, const Object& object, std::vector<std::string> keys);
+// It's leaving the world: its patches' avatars go at once, their components detached while the object can still be
+// read. On the thread avatars tick on; from any other thread they go on the next tick, as `where` finds it gone.
+void ObjectLeft(const Object& object);
+
 // The id of the avatar a backing made: the backing's path and the handle its `make` gave. 0 for none (never made, or
 // that avatar removed since). Any thread. A game fires its class events (ClassEventDecl) with this id.
 uint32_t AvatarOfBacking(std::string_view backing, uint64_t handle);
@@ -305,10 +333,29 @@ inline constexpr std::string_view kAvatarSpawned = "avatar_spawned";
 inline constexpr std::string_view kAvatarTick = "avatar_tick";
 inline constexpr std::string_view kAvatarRemoved = "avatar_removed";
 
+// The class every class is below.
+inline constexpr std::string_view kObjectClass = "Object";
+
+// The class every component type is below (docs/content_and_classes.md, Component classes). Each component type the
+// game declares is also a class below it, with the type's properties, and a mod's class below one of those is a
+// component class: usable wherever its game type is, with its own defaults, its own properties and a class graph.
+inline constexpr std::string_view kComponentClass = "Component";
+
+// RexFabric's own events of components, fired for each component of an avatar on the thread its avatar ticks on, each
+// with the component's own id first (ComponentContext::id), which Lua and class graphs get as the component: attached
+// once every component of its avatar is attached, tick every frame after it ticked (with the seconds since the last),
+// detached before it detaches. A component class's graph runs them, Self the component.
+inline constexpr std::string_view kComponentAttached = "component_attached";
+inline constexpr std::string_view kComponentTick = "component_tick";
+inline constexpr std::string_view kComponentDetached = "component_detached";
+
 // What a component's functions are given: the avatar, where the component is, its values, and room for its own state.
 struct ComponentContext {
   uint32_t avatar = 0;      // the avatar's id, as Lua has it
+  uint32_t id = 0;          // the component's own, as its events are fired with
+  std::string type;         // its type: the game's, or a component class below it
   std::string avatar_class;
+  Object object;            // the game's object its avatar is (its backing's, an adopted one's), or none
   std::string name;         // the component's name in its class
   Transform world;          // where it is in the world now: the avatar's place and the components above it
   std::map<std::string, PropertyValue> properties;  // each of its type's properties, as the class sets it

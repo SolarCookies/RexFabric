@@ -29,6 +29,7 @@ constexpr std::string_view kMapEditKind = "map_edit";
 constexpr std::string_view kMaterialKind = "material";
 constexpr std::string_view kMeshKind = "mesh";
 constexpr std::string_view kWorldKind = "world";
+constexpr std::string_view kAvatarPatchKind = "avatar_patch";
 // The keys each kind's file has that its asset holds itself; the rest go in the asset's `rest`.
 constexpr std::string_view kClassKeys[] = {"asset", "parent", "help", "properties", "defaults", "backing", "components"};
 constexpr std::string_view kEnumKeys[] = {"asset", "help", "values"};
@@ -39,6 +40,7 @@ constexpr std::string_view kTextureKeys[] = {"asset", "help"};
 constexpr std::string_view kMeshKeys[] = {"asset", "help"};
 constexpr std::string_view kWorldKeys[] = {"asset", "base", "template", "help", "objects", "owns"};
 constexpr std::string_view kMapEditKeys[] = {"asset", "world", "help", "edits"};
+constexpr std::string_view kAvatarPatchKeys[] = {"asset", "target", "keys", "help", "components"};
 constexpr std::string_view kMaterialKeys[] = {"asset", "type", "help", "values", "preview", "graph"};
 // A duplicate's name: the original's with this after it, then a number when that's taken.
 constexpr std::string_view kCopySuffix = "_Copy";
@@ -259,10 +261,26 @@ void VisitTypes(std::vector<Property>& declared, const std::string& what, const 
   }
 }
 
+// The type of each component, which may be a mod's component class.
+void VisitComponentTypes(std::vector<Component>& components, const PathVisit& visit) {
+  for (Component& component : components) {
+    visit(component.type, "the type of component " + component.name);
+    VisitComponentTypes(component.children, visit);
+  }
+}
+
 void ForEachPath(const ModList& mods, const TypeLookup& types, ClassAsset& asset, const PathVisit& visit) {
   ForEachValue(mods, asset, [&](const ValueType& type, nlohmann::json& value, const std::string& where) { VisitAssetValues(types, type, value, where, visit); });
   visit(asset.parent, "parent");
   VisitTypes(asset.properties, "property", visit);
+  VisitComponentTypes(asset.components, visit);
+}
+
+void ForEachValue(AvatarPatchAsset& asset, const ValueVisit& visit) { ForEachComponentValue(asset.components, visit); }
+
+void ForEachPath(const TypeLookup& types, AvatarPatchAsset& asset, const PathVisit& visit) {
+  ForEachValue(asset, [&](const ValueType& type, nlohmann::json& value, const std::string& where) { VisitAssetValues(types, type, value, where, visit); });
+  VisitComponentTypes(asset.components, visit);
 }
 
 void ForEachPath(const TypeLookup& types, StructAsset& asset, const PathVisit& visit) {
@@ -319,6 +337,7 @@ struct AssetEditors {
   std::function<bool(const AssetInfo&, TableAsset&)> on_table;
   std::function<bool(const AssetInfo&, MapEditAsset&)> on_map_edit;
   std::function<bool(const AssetInfo&, MaterialAsset&)> on_material;
+  std::function<bool(const AssetInfo&, AvatarPatchAsset&)> on_patch;
   std::function<bool(const AssetInfo&, GameAssetFile&)> on_game;
 };
 
@@ -345,6 +364,9 @@ std::vector<Edit> EditAssets(const ModList& mods, const AssetEditors& editors) {
       } else if (info.kind == AssetKind::kMaterial && editors.on_material) {
         std::optional<MaterialAsset> asset = ReadMaterialAsset(info.file, nullptr);
         if (asset && editors.on_material(info, *asset)) edits.push_back({info.file, [kept = std::move(*asset)](const std::filesystem::path& to, std::string* error) { return WriteMaterialAsset(to, kept, error); }});
+      } else if (info.kind == AssetKind::kAvatarPatch && editors.on_patch) {
+        std::optional<AvatarPatchAsset> asset = ReadAvatarPatchAsset(info.file, nullptr);
+        if (asset && editors.on_patch(info, *asset)) edits.push_back({info.file, [kept = std::move(*asset)](const std::filesystem::path& to, std::string* error) { return WriteAvatarPatchAsset(to, kept, error); }});
       } else if (info.kind == AssetKind::kGame && editors.on_game) {
         std::optional<GameAssetFile> asset = ReadGameAsset(info.file, nullptr);
         if (asset && editors.on_game(info, *asset)) edits.push_back({info.file, [kept = std::move(*asset)](const std::filesystem::path& to, std::string* error) { return WriteGameAsset(to, *kept.type, kept.json, error); }});
@@ -398,6 +420,7 @@ bool Relocate(const ModList& mods, std::string_view from, std::string_view to, s
       .on_table = [&](const AssetInfo&, TableAsset& asset) { return repointed(asset, [&](TableAsset& held, const PathVisit& visit) { ForEachPath(types, held, visit); }); },
       .on_map_edit = [&](const AssetInfo&, MapEditAsset& asset) { return repointed(asset, [&](MapEditAsset& held, const PathVisit& visit) { ForEachPath(mods, types, held, visit); }); },
       .on_material = [&](const AssetInfo&, MaterialAsset& asset) { return repointed(asset, [&](MaterialAsset& held, const PathVisit& visit) { ForEachPath(types, held, visit); }); },
+      .on_patch = [&](const AssetInfo&, AvatarPatchAsset& asset) { return repointed(asset, [&](AvatarPatchAsset& held, const PathVisit& visit) { ForEachPath(types, held, visit); }); },
       .on_game = [&](const AssetInfo&, GameAssetFile& asset) { return repointed(asset, [&](GameAssetFile& held, const PathVisit& visit) { ForEachPath(types, held, visit); }); },
   });
 
@@ -445,6 +468,7 @@ std::string RenameValues(const ModList& mods, const std::function<bool(const Val
       .on_table = [&](const AssetInfo&, TableAsset& asset) { return walked([&](const ValueVisit& visit) { ForEachValue(asset, visit); }); },
       .on_map_edit = [&](const AssetInfo&, MapEditAsset& asset) { return walked([&](const ValueVisit& visit) { ForEachValue(mods, asset, visit); }); },
       .on_material = [&](const AssetInfo&, MaterialAsset& asset) { return walked([&](const ValueVisit& visit) { ForEachValue(asset, visit); }); },
+      .on_patch = [&](const AssetInfo&, AvatarPatchAsset& asset) { return walked([&](const ValueVisit& visit) { ForEachValue(asset, visit); }); },
       .on_game = [&](const AssetInfo&, GameAssetFile& asset) { return walked([&](const ValueVisit& visit) { ForEachValue(asset, visit); }); },
   }));
 }
@@ -496,7 +520,7 @@ std::string_view NameOf(std::string_view path) {
 }
 
 bool IsBuiltInKind(std::string_view kind) {
-  static constexpr std::string_view kKinds[] = {kClassKind, kEnumKind, kStructKind, kTableKind, kLanguageKind, kTextureKind, kMapEditKind, kMaterialKind, kMeshKind, kWorldKind};
+  static constexpr std::string_view kKinds[] = {kClassKind, kEnumKind, kStructKind, kTableKind, kLanguageKind, kTextureKind, kMapEditKind, kMaterialKind, kMeshKind, kWorldKind, kAvatarPatchKind};
   return std::find(std::begin(kKinds), std::end(kKinds), kind) != std::end(kKinds);
 }
 
@@ -541,6 +565,8 @@ ModContent ScanContent(const ModInfo& mod) {
       info.kind = AssetKind::kMesh;
     } else if (kind == kWorldKind) {
       info.kind = AssetKind::kWorld;
+    } else if (kind == kAvatarPatchKind) {
+      info.kind = AssetKind::kAvatarPatch;
     } else if (const std::shared_ptr<const AssetType> type = FindAssetTypeByKind(kind)) {
       info.kind = AssetKind::kGame;
       info.type = type->path;
@@ -811,6 +837,33 @@ bool WriteMapEditAsset(const std::filesystem::path& file, const MapEditAsset& as
   json["world"] = asset.world;
   if (!asset.help.empty()) json["help"] = asset.help;
   json["edits"] = WriteEntries(asset.edits);
+  for (const auto& [key, value] : asset.rest.items()) json[key] = value;
+  return WriteJson(file, json, error);
+}
+
+std::optional<AvatarPatchAsset> ReadAvatarPatchAsset(const std::filesystem::path& file, std::string* error) {
+  std::optional<nlohmann::json> json = ReadKind(file, kAvatarPatchKind, error);
+  if (!json) return std::nullopt;
+  AvatarPatchAsset asset{.target = json->value("target", std::string()), .help = json->value("help", std::string()), .rest = Rest(*json, kAvatarPatchKeys)};
+  const nlohmann::json keys = json->value("keys", nlohmann::json::array());
+  if (!keys.is_array() || !std::all_of(keys.begin(), keys.end(), [](const nlohmann::json& key) { return key.is_string(); })) {
+    if (error) *error = "\"keys\" is a list of names";
+    return std::nullopt;
+  }
+  for (const nlohmann::json& key : keys) asset.keys.push_back(key.get<std::string>());
+  std::optional<std::vector<Component>> components = ReadComponents(json->value("components", nlohmann::json::array()), error);
+  if (!components) return std::nullopt;
+  asset.components = std::move(*components);
+  return asset;
+}
+
+bool WriteAvatarPatchAsset(const std::filesystem::path& file, const AvatarPatchAsset& asset, std::string* error) {
+  nlohmann::ordered_json json;
+  json["asset"] = kAvatarPatchKind;
+  json["target"] = asset.target;
+  json["keys"] = asset.keys;
+  if (!asset.help.empty()) json["help"] = asset.help;
+  json["components"] = WriteComponents(asset.components);
   for (const auto& [key, value] : asset.rest.items()) json[key] = value;
   return WriteJson(file, json, error);
 }
@@ -1138,6 +1191,11 @@ bool CreateMapEdit(const ModInfo& mod, std::string_view folder, std::string_view
   return CreateAsset(mod, folder, name, [&asset](const std::filesystem::path& file, std::string* failed) { return WriteMapEditAsset(file, asset, failed); }, error);
 }
 
+bool CreateAvatarPatch(const ModInfo& mod, std::string_view folder, std::string_view name, std::string_view target, std::string* error) {
+  const AvatarPatchAsset asset{.target = std::string(target)};
+  return CreateAsset(mod, folder, name, [&asset](const std::filesystem::path& file, std::string* failed) { return WriteAvatarPatchAsset(file, asset, failed); }, error);
+}
+
 bool CreateMaterial(const ModInfo& mod, std::string_view folder, std::string_view name, std::string_view type, std::string* error) {
   MaterialAsset asset{.type = std::string(type)};
   // A graph material starts as its Material node alone.
@@ -1277,6 +1335,10 @@ std::vector<Reference> ReferencesTo(const ModList& mods, std::string_view path) 
         return false;
       },
       .on_material = [&](const AssetInfo& info, MaterialAsset& asset) {
+        if (!Within(info.path, path)) ForEachPath(types, asset, note(info));
+        return false;
+      },
+      .on_patch = [&](const AssetInfo& info, AvatarPatchAsset& asset) {
         if (!Within(info.path, path)) ForEachPath(types, asset, note(info));
         return false;
       },

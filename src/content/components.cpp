@@ -77,7 +77,7 @@ std::optional<Component> ReadComponent(const nlohmann::json& entry, std::string*
   return component;
 }
 
-bool CheckOne(Component& component, std::vector<std::string>& taken, std::string* why) {
+bool CheckOne(Component& component, std::vector<std::string>& taken, const ComponentTypeFinder& find, std::string* why) {
   std::string reason;
   if (!ValidName(component.name, &reason)) {
     if (why) *why = "component " + component.name + ": " + reason;
@@ -88,9 +88,9 @@ bool CheckOne(Component& component, std::vector<std::string>& taken, std::string
     return false;
   }
   taken.push_back(component.name);
-  const std::shared_ptr<const ComponentType> type = FindComponentType(component.type);
+  const std::shared_ptr<const ComponentType> type = find(component.type);
   if (!type) {
-    if (why) *why = "component " + component.name + " is a " + component.type + ", which the game doesn't have";
+    if (why) *why = "component " + component.name + " is a " + component.type + ", which is no component type or component class";
     return false;
   }
   component.type = type->path;
@@ -111,7 +111,7 @@ bool CheckOne(Component& component, std::vector<std::string>& taken, std::string
     if (why) *why = "component " + component.name + " is a " + type->path + ", which has no transform";
     return false;
   }
-  return std::all_of(component.children.begin(), component.children.end(), [&](Component& child) { return CheckOne(child, taken, why); });
+  return std::all_of(component.children.begin(), component.children.end(), [&](Component& child) { return CheckOne(child, taken, find, why); });
 }
 
 // The rotation of pitch, yaw and roll in degrees, yaw first: rows of a 3 by 3 matrix.
@@ -150,6 +150,8 @@ bool DeclareComponent(ComponentDecl decl) {
     RF_ERROR("content: the game's component {}: {}", decl.path, why);
     return false;
   }
+  // Each type is also a class below Component with its properties, so mods' component classes can be below it.
+  ClassDecl as_class{.path = decl.path, .parent = std::string(kComponentClass), .help = decl.help, .properties = decl.properties};
   auto type = std::make_shared<ComponentType>(ComponentType{.path = std::move(decl.path), .help = std::move(decl.help), .transform = decl.transform, .attach = std::move(decl.attach), .tick = std::move(decl.tick), .detach = std::move(decl.detach), .apply = std::move(decl.apply)});
   for (PropertyDecl& property : decl.properties) type->properties.push_back({.name = std::move(property.name), .type = std::move(property.type), .value = ToJson(property.value), .help = std::move(property.help)});
   const auto anything = [](std::string_view, std::string*) { return true; };
@@ -157,14 +159,16 @@ bool DeclareComponent(ComponentDecl decl) {
     RF_ERROR("content: the game's component {}: {}", type->path, why);
     return false;
   }
-  Registry& registry = Get();
-  std::lock_guard lock(registry.mutex);
-  if (std::any_of(registry.components.begin(), registry.components.end(), [&type](const auto& known) { return Same(known->path, type->path); })) {
-    RF_ERROR("content: the game's component {} is declared twice", type->path);
-    return false;
+  {
+    Registry& registry = Get();
+    std::lock_guard lock(registry.mutex);
+    if (std::any_of(registry.components.begin(), registry.components.end(), [&type](const auto& known) { return Same(known->path, type->path); })) {
+      RF_ERROR("content: the game's component {} is declared twice", type->path);
+      return false;
+    }
+    registry.components.push_back(std::move(type));
   }
-  registry.components.push_back(std::move(type));
-  return true;
+  return DeclareClass(std::move(as_class));
 }
 
 bool DeclareBacking(BackingDecl decl) {
@@ -193,18 +197,54 @@ bool DeclareBacking(BackingDecl decl) {
   return true;
 }
 
-std::shared_ptr<const ComponentType> FindComponentType(std::string_view path) {
+namespace {
+
+std::shared_ptr<const ComponentType> FindDeclared(std::string_view path) {
   Registry& registry = Get();
   std::lock_guard lock(registry.mutex);
   const auto found = std::find_if(registry.components.begin(), registry.components.end(), [path](const auto& known) { return Same(known->path, path); });
   return found != registry.components.end() ? *found : nullptr;
 }
 
+}  // namespace
+
+std::shared_ptr<const ComponentType> ComponentClassType(std::string_view path, const std::string& help, const std::vector<std::string>& ancestry, std::vector<Property> properties) {
+  // What its nearest game type does, with every property the class has, at the class's values. One straight below
+  // Component does nothing of its own: its graph is all it does.
+  std::shared_ptr<ComponentType> type;
+  for (const std::string& ancestor : ancestry) {
+    if (const std::shared_ptr<const ComponentType> base = FindDeclared(ancestor)) {
+      type = std::make_shared<ComponentType>(*base);
+      break;
+    }
+  }
+  if (!type) type = std::make_shared<ComponentType>();
+  type->path = std::string(path);
+  if (!help.empty()) type->help = help;
+  // Object's own (its thumbnail, the content browser's) are the class asset's, not each component's.
+  std::erase_if(properties, [](const Property& property) { return property.declared_by == kObjectClass; });
+  type->properties = std::move(properties);
+  return type;
+}
+
+std::shared_ptr<const ComponentType> FindComponentType(std::string_view path) {
+  if (std::shared_ptr<const ComponentType> declared = FindDeclared(path)) return declared;
+  const std::optional<Class> found = IsComponentClass(path) ? FindClass(path) : std::nullopt;
+  if (!found || found->mod.empty()) return nullptr;
+  return ComponentClassType(found->path, found->help, AncestryOf(found->path), Properties(found->path));
+}
+
 std::vector<std::string> ComponentTypePaths() {
-  Registry& registry = Get();
-  std::lock_guard lock(registry.mutex);
   std::vector<std::string> paths;
-  for (const auto& known : registry.components) paths.push_back(known->path);
+  {
+    Registry& registry = Get();
+    std::lock_guard lock(registry.mutex);
+    for (const auto& known : registry.components) paths.push_back(known->path);
+  }
+  for (const std::string& path : ClassPaths()) {
+    const std::optional<Class> found = FindClass(path);
+    if (found && !found->mod.empty() && IsComponentClass(path)) paths.push_back(path);
+  }
   return paths;
 }
 
@@ -277,8 +317,12 @@ nlohmann::ordered_json WriteComponents(const std::vector<Component>& components)
   return list;
 }
 
+bool CheckComponents(std::vector<Component>& components, std::vector<std::string>& taken, const ComponentTypeFinder& find, std::string* why) {
+  return std::all_of(components.begin(), components.end(), [&](Component& component) { return CheckOne(component, taken, find, why); });
+}
+
 bool CheckComponents(std::vector<Component>& components, std::vector<std::string>& taken, std::string* why) {
-  return std::all_of(components.begin(), components.end(), [&](Component& component) { return CheckOne(component, taken, why); });
+  return CheckComponents(components, taken, [](std::string_view path) { return FindComponentType(path); }, why);
 }
 
 AvatarValues ComponentValues(const ComponentType& type, const Component& component) {

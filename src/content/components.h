@@ -11,6 +11,7 @@
 #pragma once
 
 #include <array>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -62,6 +63,14 @@ nlohmann::ordered_json WriteComponents(const std::vector<Component>& components)
 // Checks a class's own components as it loads: each type there, each name valid and unique among `taken` (the names of
 // its ancestors' components, which this adds to), and each value fitting its property. The values come back fitted.
 bool CheckComponents(std::vector<Component>& components, std::vector<std::string>& taken, std::string* why);
+// The same with the component types found by `find`, for a check made while the classes are being loaded.
+using ComponentTypeFinder = std::function<std::shared_ptr<const ComponentType>(std::string_view path)>;
+bool CheckComponents(std::vector<Component>& components, std::vector<std::string>& taken, const ComponentTypeFinder& find, std::string* why);
+
+// A component class's type (FindComponentType) from what's known of it: the declared type it's below (none for one
+// straight below Component, which does nothing but run its graph) and every property it has at its values. For the
+// classes' loader, which knows them under its own lock.
+std::shared_ptr<const ComponentType> ComponentClassType(std::string_view path, const std::string& help, const std::vector<std::string>& ancestry, std::vector<Property> properties);
 
 // The value of each of a component's properties, the class's or the type's default, as the type's functions see them.
 AvatarValues ComponentValues(const ComponentType& type, const Component& component);

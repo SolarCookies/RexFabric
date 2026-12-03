@@ -56,7 +56,8 @@ class OwnGraph {
   // The canvas's light behind the window, before anything else in it.
   void DrawBackdrop();
   // The tabs and the panes, in what's left of the window: `viewport` draws the Viewport tab's page and `details` the
-  // right pane beside it; `script_label` names the script the Lua tab shows.
+  // right pane beside it; `script_label` names the script the Lua tab shows. An empty `viewport` (a component class,
+  // which has nothing to show) makes the first tab Details, with `details` across the window.
   void Draw(const std::function<void()>& viewport, const std::function<void()>& details, std::string_view script_label);
 
   // A node is being dragged: an edit not settled yet, so the editor waits before keeping its history.
@@ -68,7 +69,7 @@ class OwnGraph {
  private:
   enum class Tab { kViewport, kGraph, kLua };
 
-  void DrawTabs();
+  void DrawTabs(bool has_viewport);
   // The edge beside a side pane, dragged to make the pane `width` wider or narrower: `toward` is 1 for a pane on the
   // left (dragging right widens it) and -1 for one on the right.
   void Splitter(const char* id, float& width, float toward);

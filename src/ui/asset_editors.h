@@ -136,6 +136,7 @@ std::unique_ptr<AssetEditor> OpenGameTableEditor(EditorHost& host, const std::st
 std::unique_ptr<AssetEditor> OpenLanguageEditor(EditorHost& host, const std::string& path);
 std::unique_ptr<AssetEditor> OpenTextureEditor(EditorHost& host, const std::string& path);
 std::unique_ptr<AssetEditor> OpenMapEditEditor(EditorHost& host, const std::string& path);
+std::unique_ptr<AssetEditor> OpenAvatarPatchEditor(EditorHost& host, const std::string& path);
 std::unique_ptr<AssetEditor> OpenMaterialEditor(EditorHost& host, const std::string& path);
 std::unique_ptr<AssetEditor> OpenMetadataEditor(EditorHost& host, const std::string& mod);
 // Its path is the mod's with this after it, as no asset's is.

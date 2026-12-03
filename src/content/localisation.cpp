@@ -199,6 +199,7 @@ std::vector<TextEntry> ModTexts(const ModList& mods, const ModInfo& mod) {
       case AssetKind::kMaterial:
       case AssetKind::kMesh:
       case AssetKind::kWorld:
+      case AssetKind::kAvatarPatch:
       case AssetKind::kOther: break;
     }
   }

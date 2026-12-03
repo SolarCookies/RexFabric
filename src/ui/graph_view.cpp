@@ -543,9 +543,10 @@ void GraphView::DrawVariables() {
 }
 
 // An avatar class's components, as its editor has them (inherited first): each dragged onto the graph is a Get
-// Component of it. Only in a class's own graph, whose Self has them.
+// Component of it. Only in an avatar class's own graph, whose Self has them; a component class's Self is a component.
 void GraphView::DrawComponents() {
   if (!document_ || document_->graph().self_class().empty()) return;
+  if (content::IsA(document_->graph().self_class(), content::kComponentClass)) return;
   SectionHeader("Components", nullptr, false);
   const std::vector<std::pair<std::string, std::string>> components = graph::ComponentsOfClass(document_->graph().self_class());
   for (const auto& [name, type] : components) {
