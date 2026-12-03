@@ -390,6 +390,10 @@ struct ComponentDecl {
   // Under a path of the game's own ("TiP/FxEmitter").
   std::string path;
   std::string help;
+  // The class it belongs on: only classes below it (or it) may have it, and the editors offer it to no others. Empty for
+  // any class. An avatar patch may put it on the game's own objects whatever this says: the component checks what it's
+  // on as it attaches.
+  std::string for_class;
   // Whether it has a transform, relative to the component above it or to the avatar.
   bool transform = true;
   std::vector<PropertyDecl> properties;

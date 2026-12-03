@@ -40,6 +40,7 @@ struct Component {
 struct ComponentType {
   std::string path;
   std::string help;
+  std::string for_class;  // ComponentDecl::for_class
   bool transform = true;
   std::vector<Property> properties;
   std::function<void(ComponentContext&)> attach;
@@ -66,6 +67,10 @@ bool CheckComponents(std::vector<Component>& components, std::vector<std::string
 // The same with the component types found by `find`, for a check made while the classes are being loaded.
 using ComponentTypeFinder = std::function<std::shared_ptr<const ComponentType>(std::string_view path)>;
 bool CheckComponents(std::vector<Component>& components, std::vector<std::string>& taken, const ComponentTypeFinder& find, std::string* why);
+
+// Whether each component (its children too) may be on avatars of a class whose chain, the class first and then its
+// ancestors, is `chain` (ComponentDecl::for_class); false with `why` naming the first that may not.
+bool ComponentsFitClass(const std::vector<Component>& components, const std::vector<std::string>& chain, const ComponentTypeFinder& find, std::string* why);
 
 // A component class's type (FindComponentType) from what's known of it: the declared type it's below (none for one
 // straight below Component, which does nothing but run its graph) and every property it has at its values. For the

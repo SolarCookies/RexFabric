@@ -152,7 +152,7 @@ bool DeclareComponent(ComponentDecl decl) {
   }
   // Each type is also a class below Component with its properties, so mods' component classes can be below it.
   ClassDecl as_class{.path = decl.path, .parent = std::string(kComponentClass), .help = decl.help, .properties = decl.properties};
-  auto type = std::make_shared<ComponentType>(ComponentType{.path = std::move(decl.path), .help = std::move(decl.help), .transform = decl.transform, .attach = std::move(decl.attach), .tick = std::move(decl.tick), .detach = std::move(decl.detach), .apply = std::move(decl.apply)});
+  auto type = std::make_shared<ComponentType>(ComponentType{.path = std::move(decl.path), .help = std::move(decl.help), .for_class = std::move(decl.for_class), .transform = decl.transform, .attach = std::move(decl.attach), .tick = std::move(decl.tick), .detach = std::move(decl.detach), .apply = std::move(decl.apply)});
   for (PropertyDecl& property : decl.properties) type->properties.push_back({.name = std::move(property.name), .type = std::move(property.type), .value = ToJson(property.value), .help = std::move(property.help)});
   const auto anything = [](std::string_view, std::string*) { return true; };
   if (!CheckDeclared(type->properties, LoadedTypes(), anything, &why)) {
@@ -207,6 +207,18 @@ std::shared_ptr<const ComponentType> FindDeclared(std::string_view path) {
 }
 
 }  // namespace
+
+bool ComponentsFitClass(const std::vector<Component>& components, const std::vector<std::string>& chain, const ComponentTypeFinder& find, std::string* why) {
+  for (const Component& component : components) {
+    const std::shared_ptr<const ComponentType> type = find(component.type);
+    if (type && !type->for_class.empty() && std::none_of(chain.begin(), chain.end(), [&type](const std::string& at) { return Same(at, type->for_class); })) {
+      if (why) *why = "component " + component.name + " (" + component.type + ") belongs on classes below " + type->for_class;
+      return false;
+    }
+    if (!ComponentsFitClass(component.children, chain, find, why)) return false;
+  }
+  return true;
+}
 
 std::shared_ptr<const ComponentType> ComponentClassType(std::string_view path, const std::string& help, const std::vector<std::string>& ancestry, std::vector<Property> properties) {
   // What its nearest game type does, with every property the class has, at the class's values. One straight below

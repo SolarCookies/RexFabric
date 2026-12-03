@@ -267,7 +267,11 @@ bool AddAvatarParts(const Registry& registry, Pending& pending, std::string* why
       collect(inherited);
     }
   }
-  if (!CheckComponents(*components, taken, [&registry](std::string_view path) { return registry.ComponentTypeOf(path); }, why)) return false;
+  const auto find = [&registry](std::string_view path) { return registry.ComponentTypeOf(path); };
+  if (!CheckComponents(*components, taken, find, why)) return false;
+  std::vector<std::string> chain = {added.path};
+  for (const Class* at : registry.Chain(added.parent)) chain.push_back(at->path);
+  if (!ComponentsFitClass(*components, chain, find, why)) return false;
   added.components = std::move(*components);
   return true;
 }

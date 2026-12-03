@@ -164,14 +164,25 @@ void DrawDeclared(const char* id, std::vector<Property>& declared, EditorHost& h
 // gizmo is on.
 class ComponentTree {
  public:
-  // `taken` says whether a name is taken already among every component the avatar has.
-  explicit ComponentTree(std::function<bool(const std::string&)> taken) : taken_(std::move(taken)) {}
+  // `taken` says whether a name is taken already among every component the avatar has; `chain`, the class the tree is
+  // on and its ancestors, nearest first, for the types that belong on certain classes (ComponentDecl::for_class), or
+  // none for a tree any type may be in (an avatar patch's).
+  using Chain = std::function<std::vector<std::string>()>;
+  ComponentTree(std::function<bool(const std::string&)> taken, Chain chain = {}) : taken_(std::move(taken)), chain_(std::move(chain)) {}
 
   void Draw(std::vector<content::Component>& components, const content::TypeLookup& types, const TypeChoices& choices);
-  // A new component of the first type there is, at the end of `components`.
+  // A new component of the first type it may have, at the end of `components`.
   void Add(std::vector<content::Component>& components) const {
-    const std::vector<std::string> paths = content::ComponentTypePaths();
+    const std::vector<std::string> paths = TypePaths();
     components.push_back({.name = FreeName(kNewComponentName, taken_), .type = paths.empty() ? std::string() : paths.front()});
+  }
+  // The component types it may have.
+  std::vector<std::string> TypePaths() const {
+    std::vector<std::string> paths = content::ComponentTypePaths();
+    if (!chain_) return paths;
+    const std::vector<std::string> chain = chain_();
+    std::erase_if(paths, [&chain](const std::string& path) { return !content::ComponentsFitClass({{.name = path, .type = path}}, chain, content::FindComponentType, nullptr); });
+    return paths;
   }
   std::string& selected() { return selected_; }
 
@@ -179,6 +190,7 @@ class ComponentTree {
   RowAction DrawOne(content::Component& component, size_t index, size_t count, const content::TypeLookup& types, const TypeChoices& choices);
 
   std::function<bool(const std::string&)> taken_;
+  Chain chain_;
   std::string selected_;
 };
 
@@ -211,7 +223,7 @@ RowAction ComponentTree::DrawOne(content::Component& component, size_t index, si
     widgets::InputString("##name", component.name);
     LabelRow("Type");
     if (ImGui::BeginCombo("##type", component.type.c_str())) {
-      for (const std::string& path : content::ComponentTypePaths()) {
+      for (const std::string& path : TypePaths()) {
         if (ImGui::Selectable(path.c_str(), Same(path, component.type)) && !Same(path, component.type)) {
           // Another type's values would only be problems.
           component.type = path;
@@ -313,6 +325,8 @@ class ClassEditor final : public DocumentEditor<ClassDocument> {
   void DrawAvatar();
   // Every component name the class and its ancestors take.
   bool NameTaken(const std::string& name) const;
+  // The class and its ancestors as its file and theirs say now, nearest first.
+  std::vector<std::string> Chain() const;
   std::vector<EditorProblem> Problems();
 #if REXFABRIC_WITH_NODE_EDITOR
   // The avatar class's own graph beside its file, read, with a node of each of its avatars' events it lacks. Opened
@@ -331,8 +345,14 @@ class ClassEditor final : public DocumentEditor<ClassDocument> {
   std::string parent_problem_;
   TypeChoices choices_;
   std::unique_ptr<AvatarViewport> viewport_;
-  ComponentTree components_{[this](const std::string& name) { return NameTaken(name); }};
+  ComponentTree components_{[this](const std::string& name) { return NameTaken(name); }, [this] { return Chain(); }};
 };
+
+std::vector<std::string> ClassEditor::Chain() const {
+  std::vector<std::string> chain = content::ClassChain(host_.model().mods(), document_.asset.parent);
+  chain.insert(chain.begin(), path_);
+  return chain;
+}
 
 bool ClassEditor::Save() {
   const std::optional<std::filesystem::path> file = File();
@@ -593,6 +613,7 @@ std::vector<EditorProblem> ClassEditor::Problems() {
     CollectNames(avatar_.components, taken);
     std::vector<content::Component> checked = document_.asset.components;
     if (std::string why; !content::CheckComponents(checked, taken, &why)) problems.push_back({"Components: " + why});
+    if (std::string why; !content::ComponentsFitClass(document_.asset.components, Chain(), content::FindComponentType, &why)) problems.push_back({"Components: " + why});
   }
   if (!parent_problem_.empty()) problems.push_back({"Its parent: " + parent_problem_});
   const std::vector<std::string> chain = content::ClassChain(host_.model().mods(), document_.asset.parent);
