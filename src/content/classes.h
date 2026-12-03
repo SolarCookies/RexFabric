@@ -49,8 +49,6 @@ std::optional<std::filesystem::path> LoadedModDir(std::string_view folder);
 std::optional<Class> FindClass(std::string_view path);
 // Every class's path: Object, the game's, then the mods' in load order.
 std::vector<std::string> ClassPaths();
-// Whether `path` is `base` or comes from it.
-bool IsA(std::string_view path, std::string_view base);
 // The class and each class it comes from, nearest first, by path; empty for no class.
 std::vector<std::string> AncestryOf(std::string_view path);
 // Every property the class has, its ancestors' first, each with the class's value for it.

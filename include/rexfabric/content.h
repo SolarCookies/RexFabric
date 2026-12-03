@@ -321,6 +321,26 @@ void ObjectEntered(std::string_view kind, const Object& object, std::vector<std:
 // read. On the thread avatars tick on; from any other thread they go on the next tick, as `where` finds it gone.
 void ObjectLeft(const Object& object);
 
+// Avatars for the game (docs/content_and_classes.md, Avatars): what a game's own code needs to turn its objects into
+// mods' avatars and back, as its tinker does (DeTiP's docs/modding.md, Tinker). Spawning, removing and saving are for
+// the thread the avatars tick on; the rest any thread.
+//
+// Spawns an avatar of the class at `at`; its id, or 0 with `why`: a class that isn't an avatar class, or a backing or
+// component that refused.
+uint32_t SpawnAvatar(std::string_view path, const Transform& at, std::string* why);
+// Removes it, its removed event fired, its components detached and its backing removed; false for one that isn't there.
+bool RemoveAvatar(uint32_t id);
+// Whether the avatar is saved with its world (WorldSaveData): spawned again where it was when the world it's in loads
+// from the game's save. False for one that isn't there, and for an adopted one (an avatar patch's).
+bool SetAvatarSaved(uint32_t id, bool saved);
+// The avatar whose backing is the game's object, or 0.
+uint32_t AvatarOfObject(const Object& object);
+// The class of an avatar that's there (removed or gone with its world, it isn't), or empty. For a component's id, its
+// type (a component class or the game's type).
+std::string ClassOfAvatar(uint32_t id);
+// Whether the class `path` is `base` or comes from it, ignoring case.
+bool IsA(std::string_view path, std::string_view base);
+
 // The id of the avatar a backing made: the backing's path and the handle its `make` gave. 0 for none (never made, or
 // that avatar removed since). Any thread. A game fires its class events (ClassEventDecl) with this id.
 uint32_t AvatarOfBacking(std::string_view backing, uint64_t handle);
