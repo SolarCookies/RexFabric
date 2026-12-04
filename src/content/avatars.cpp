@@ -290,6 +290,12 @@ uint32_t SpawnAvatar(std::string_view path, const Transform& at, std::string* wh
   return Start(avatar, at);
 }
 
+std::optional<AvatarValues> ClassValues(std::string_view path) {
+  const std::optional<Class> found = FindClass(path);
+  if (!found) return std::nullopt;
+  return ValuesOf(Properties(found->path));
+}
+
 uint32_t AdoptAvatar(std::string_view path, std::shared_ptr<const BackingDecl> backing, uint64_t handle, const std::vector<Component>& components, std::string* why) {
   auto avatar = std::make_shared<Avatar>();
   avatar->path = std::string(path);

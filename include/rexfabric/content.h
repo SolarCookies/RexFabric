@@ -340,6 +340,9 @@ uint32_t AvatarOfObject(const Object& object);
 std::string ClassOfAvatar(uint32_t id);
 // Whether the class `path` is `base` or comes from it, ignoring case.
 bool IsA(std::string_view path, std::string_view base);
+// The values an avatar of the class is made with: each of its properties as the class and those above it set it, as its
+// backing's `make` is given them. None for a class that isn't there. Any thread.
+std::optional<AvatarValues> ClassValues(std::string_view path);
 
 // The id of the avatar a backing made: the backing's path and the handle its `make` gave. 0 for none (never made, or
 // that avatar removed since). Any thread. A game fires its class events (ClassEventDecl) with this id.
