@@ -205,6 +205,11 @@ class GameAssetEditor final : public DocumentEditor<AssetDocument> {
       for (const AssetField* field : before) {
         if (field->custom && type_->editor) continue;
         LabelRow(field->Label().c_str());
+        if (field->widget) {
+          changed |= DrawFieldWidget(*field);
+          if (!field->property.help.empty()) ImGui::SetItemTooltip("%s", field->property.help.c_str());
+          continue;
+        }
         changed |= ValueField(("##" + field->name()).c_str(), field->property.type, document_.asset[field->name()], host_.Types(), choices);
         if (!field->property.help.empty()) ImGui::SetItemTooltip("%s", field->property.help.c_str());
         // Under RexFabric's thumbnail field, the thumbnail the content browser shows of it.
@@ -218,6 +223,23 @@ class GameAssetEditor final : public DocumentEditor<AssetDocument> {
     if (type_->warn) {
       for (const std::string& warning : type_->warn(content::FittedValues(host_.Types(), *type_, document_.asset).dump())) ImGui::TextColored(widgets::kWarningColor, "%s", warning.c_str());
     }
+  }
+
+  // A field the game draws itself (AssetFieldDecl::widget), in its row: the asset's fields as JSON text, taken back when
+  // it says it changed them. True when it did.
+  bool DrawFieldWidget(const AssetField& field) {
+    std::string json = document_.asset.dump();
+    ImGui::PushID(field.name().c_str());
+    const bool changed = field.widget(path_, json);
+    ImGui::PopID();
+    if (!changed) return false;
+    nlohmann::json edited = nlohmann::json::parse(json, nullptr, false);
+    if (!edited.is_object()) {
+      SetStatus("Its field " + field.name() + " gave back fields that aren't a JSON object", true);
+      return false;
+    }
+    document_.asset = std::move(edited);
+    return true;
   }
 
   // The type's own editor (AssetTypeDecl::editor), below the table: the asset's fields as JSON text, taken back when it

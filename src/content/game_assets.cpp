@@ -61,9 +61,18 @@ bool Holds(const AssetField& field, const nlohmann::json& value) {
 
 // Whether two fields of one name may both be declared: each shown only while the same field holds values the other's
 // condition never does.
-bool Exclusive(const AssetField& a, const AssetField& b) {
-  if (a.when_field.empty() || !Same(a.when_field, b.when_field)) return false;
-  return std::none_of(a.when_values.begin(), a.when_values.end(), [&b](const std::string& value) { return std::any_of(b.when_values.begin(), b.when_values.end(), [&value](const std::string& other) { return Same(value, other); }); });
+bool Exclusive(const std::vector<AssetField>& fields, const AssetField& a, const AssetField& b) {
+  if (!a.when_field.empty() && Same(a.when_field, b.when_field)) {
+    return std::none_of(a.when_values.begin(), a.when_values.end(), [&b](const std::string& value) { return std::any_of(b.when_values.begin(), b.when_values.end(), [&value](const std::string& other) { return Same(value, other); }); });
+  }
+  // A field shows only while the field its condition names does, so one whose condition names a field never shown with
+  // the other is never shown with it either (an item for one choice, and one under a box shown only for the others).
+  const auto never_with = [&fields](const AssetField& shown, const AssetField& dependent) {
+    if (dependent.when_field.empty()) return false;
+    const auto condition = std::find_if(fields.begin(), fields.end(), [&dependent](const AssetField& field) { return Same(field.name(), dependent.when_field); });
+    return condition != fields.end() && &*condition != &dependent && Exclusive(fields, shown, *condition);
+  };
+  return never_with(a, b) || never_with(b, a);
 }
 
 // A mod's asset as it loaded: its fitted values, untranslated, and its mod's place in the load order.
@@ -109,7 +118,7 @@ std::string FieldProblem(const std::vector<AssetField>& before, const AssetField
     if (field.when_values.empty()) return "its condition on " + field.when_field + " names no values";
   }
   for (const AssetField& earlier : before) {
-    if (Same(earlier.name(), field.name()) && !Exclusive(earlier, field)) return "it shares its name with another field shown at the same time";
+    if (Same(earlier.name(), field.name()) && !Exclusive(before, earlier, field)) return "it shares its name with another field shown at the same time";
   }
   return {};
 }
@@ -139,7 +148,7 @@ bool DeclareAssetType(AssetTypeDecl decl) {
     // A container with no default starts empty rather than none, as files keep it.
     if (one[0].type.container != Container::kSingle && one[0].value.is_null()) one[0].value = nlohmann::json::array();
     if (!CheckDeclared(one, LoadedTypes(), anything, &why)) return fail("its field " + declared.name + ": " + why);
-    AssetField field{.property = std::move(one[0]), .label = std::move(declared.label), .when_field = std::move(declared.when_field), .when_values = std::move(declared.when_values), .custom = declared.custom};
+    AssetField field{.property = std::move(one[0]), .label = std::move(declared.label), .when_field = std::move(declared.when_field), .when_values = std::move(declared.when_values), .custom = declared.custom, .widget = std::move(declared.widget)};
     if (const std::string problem = FieldProblem(type->fields, field); !problem.empty()) return fail("its field " + field.name() + ": " + problem);
     type->fields.push_back(std::move(field));
   }

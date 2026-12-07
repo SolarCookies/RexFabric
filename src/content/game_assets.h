@@ -37,6 +37,8 @@ struct AssetField {
   std::vector<std::string> when_values;
   bool custom = false;  // edited by the type's own editor alone
   bool own = false;     // RexFabric's (the thumbnail), not the game's: left out of a file while it's empty
+  // The game's own widget for its value in the field table (AssetFieldDecl::widget), unset for the generic one.
+  std::function<bool(const std::string& path, std::string& json)> widget;
 
   const std::string& name() const { return property.name; }
   const std::string& Label() const { return label.empty() ? property.name : label; }

@@ -581,6 +581,12 @@ struct AssetFieldDecl {
   // Edited by the type's own editor (AssetTypeDecl::editor) alone, so left out of the field table; loaded, checked and
   // saved as any field is. Ignored for a type without an editor.
   bool custom = false;
+  // Draws the field's value in its row of the field table in place of the generic widget, for a value the game shows
+  // better itself (a choice whose names depend on the asset's other fields). It gets the asset's path and its fields as
+  // JSON text as the editor holds them now (as AssetTypeDecl::editor does), and gives true when it changed them, `json`
+  // then holding the asset's fields as they are now. With ImGui, as wide as the row's value column; on the UI thread.
+  // Unset for the generic widget.
+  std::function<bool(const std::string& path, std::string& json)> widget;
 };
 
 // One asset of a game asset type, as the game reads it.
