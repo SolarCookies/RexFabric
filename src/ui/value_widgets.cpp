@@ -203,6 +203,74 @@ bool StructValue(const ValueType& type, nlohmann::json& value, const content::Ty
   return changed;
 }
 
+// A label drawn dimmed inside the field just drawn, after its text, when it is more than the text and fits.
+void ShowLabel(const std::string& label, const std::string& text) {
+  if (label.empty() || Lower(label) == Lower(text)) return;
+  const ImVec2 min = ImGui::GetItemRectMin();
+  const ImVec2 max = ImGui::GetItemRectMax();
+  const ImGuiStyle& style = ImGui::GetStyle();
+  const float start = min.x + style.FramePadding.x + ImGui::CalcTextSize(text.c_str()).x + ImGui::GetFontSize();
+  const float room = max.x - style.FramePadding.x - start;
+  if (room <= ImGui::GetFontSize()) return;
+  const ImVec4 clip(start, min.y, max.x - style.FramePadding.x, max.y);
+  ImGui::GetWindowDrawList()->AddText(nullptr, 0.0f, ImVec2(start, min.y + style.FramePadding.y), ImGui::GetColorU32(ImGuiCol_TextDisabled), label.c_str(), nullptr, 0.0f, &clip);
+  ImGui::SetItemTooltip("%s (%s)", label.c_str(), text.c_str());
+}
+
+// Picks a string of `of`, a table's rows or a string list's strings, each shown by its label with the string itself
+// dimmed after it, the search matching either. Built only while it's open: a game's tables run to thousands of rows.
+bool LabelledCombo(const char* id, std::string& picked, const std::string& of) {
+  const bool open = ImGui::BeginCombo(id, "", ImGuiComboFlags_NoPreview | ImGuiComboFlags_PopupAlignLeft | ImGuiComboFlags_HeightLarge);
+  if (!open) {
+    ImGui::SetItemTooltip("Pick from %s", of.c_str());
+    return false;
+  }
+  if (ImGui::IsWindowAppearing()) {
+    Filter().clear();
+    ImGui::SetKeyboardFocusHere();
+  }
+  ImGui::SetNextItemWidth(-FLT_MIN);
+  widgets::InputString("##filter", Filter(), 0, "Search");
+  const std::vector<content::StringChoice> choices = content::LabelledStringChoices(of);
+  if (choices.empty()) ImGui::TextDisabled("Nothing in %s yet: a game's table fills once its data is loaded", of.c_str());
+  std::vector<const content::StringChoice*> shown;
+  for (const content::StringChoice& choice : choices) {
+    if (Matches(choice.value, Filter()) || Matches(choice.label, Filter())) shown.push_back(&choice);
+  }
+  // Labelled ones by their labels, so a list of a game's things reads as the player knows them.
+  if (std::any_of(choices.begin(), choices.end(), [](const content::StringChoice& choice) { return !choice.label.empty(); })) {
+    std::stable_sort(shown.begin(), shown.end(), [](const content::StringChoice* a, const content::StringChoice* b) { return Lower(a->label.empty() ? a->value : a->label) < Lower(b->label.empty() ? b->value : b->label); });
+  }
+  bool changed = false;
+  const bool icons = content::HasChoiceIcons(of);
+  const float icon = ImGui::GetFrameHeight();
+  ImGuiListClipper clipper;
+  clipper.Begin(static_cast<int>(shown.size()), icons ? icon + ImGui::GetStyle().ItemSpacing.y : -1.0f);
+  while (clipper.Step()) {
+    for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
+      const content::StringChoice& choice = *shown[static_cast<size_t>(i)];
+      const bool labelled = !choice.label.empty() && Lower(choice.label) != Lower(choice.value);
+      const std::string text = (labelled ? choice.label : choice.value) + "##" + choice.value;
+      if (icons) {
+        content::ChoiceIconImage(of, choice.value, icon);
+        ImGui::SameLine();
+        ImGui::AlignTextToFramePadding();
+      }
+      if (ImGui::Selectable(text.c_str(), Lower(choice.value) == Lower(picked))) {
+        changed = choice.value != picked;
+        picked = choice.value;
+      }
+      if (labelled) {
+        const ImVec2 min = ImGui::GetItemRectMin();
+        const float after = min.x + ImGui::CalcTextSize(choice.label.c_str()).x + ImGui::GetFontSize();
+        ImGui::GetWindowDrawList()->AddText(ImVec2(after, min.y), ImGui::GetColorU32(ImGuiCol_TextDisabled), choice.value.c_str());
+      }
+    }
+  }
+  ImGui::EndCombo();
+  return changed;
+}
+
 bool Single(const char* id, const ValueType& type, nlohmann::json& value, const content::TypeLookup& types, const TypeChoices& choices, int depth) {
   ImGui::PushID(id);
   bool changed = false;
@@ -234,6 +302,11 @@ bool Single(const char* id, const ValueType& type, nlohmann::json& value, const 
       std::optional<std::array<float, 3>> colour = type.type == PropertyType::kString ? HexColour(text) : std::nullopt;
       const float button = ImGui::GetFrameHeight();
       const float buttons = (from_table ? button + ImGui::GetStyle().ItemInnerSpacing.x : 0.0f) + (colour ? button + ImGui::GetStyle().ItemInnerSpacing.x : 0.0f);
+      // The picture of what it holds, before it, when its strings have pictures.
+      if (from_table && !text.empty() && content::HasChoiceIcons(type.of)) {
+        content::ChoiceIconImage(type.of, text, button);
+        ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
+      }
       if (colour) {
         if (ImGui::ColorEdit3("##colour", colour->data(), ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_NoLabel)) {
           text = HexText(*colour);
@@ -244,10 +317,10 @@ bool Single(const char* id, const ValueType& type, nlohmann::json& value, const 
       ImGui::SetNextItemWidth(buttons > 0.0f ? std::max(ImGui::GetContentRegionAvail().x - (from_table ? button + ImGui::GetStyle().ItemInnerSpacing.x : 0.0f), button) : -FLT_MIN);
       changed |= widgets::InputString("##value", text);
       if (from_table) {
+        // The name a player knows it by, shown inside the field after what it holds while it isn't being typed in.
+        if (!ImGui::IsItemActive()) ShowLabel(content::StringChoiceLabel(type.of, text), text);
         ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
-        const std::vector<std::string> rows = content::StringChoices(type.of);
-        changed |= PathCombo("##pick", "", text, rows, nullptr, ImGuiComboFlags_NoPreview | ImGuiComboFlags_PopupAlignLeft);
-        ImGui::SetItemTooltip("%s", rows.empty() ? ("Nothing in " + type.of + " yet: a game's table fills once its data is loaded").c_str() : ("Pick from " + type.of).c_str());
+        changed |= LabelledCombo("##pick", text, type.of);
       }
       if (changed) value = text;
       break;

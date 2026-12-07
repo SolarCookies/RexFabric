@@ -195,6 +195,8 @@ class GameAssetEditor final : public DocumentEditor<AssetDocument> {
 
   // The fields, the type's own editor and what's wrong; for an asset without a graph, its preview first.
   void DrawFields() {
+    // Pictures made in code (content::EditorImage) for the fields' pickers too, not only the type's own editor.
+    const Drawing drawing(host_.model());
     if (!HasGraph() && type_->preview) DrawPreview(std::min(ImGui::GetContentRegionAvail().x, ImGui::GetFontSize() * kPreviewSize));
     const TypeChoices choices = host_.Choices(content::ModOf(path_));
     const std::vector<const AssetField*> before = content::ShownFields(*type_, document_.asset);
@@ -373,6 +375,30 @@ namespace rexfabric::content {
 uint64_t EditorImage(std::string_view key, uint64_t version, uint32_t width, uint32_t height, std::span<const uint8_t> rgba) {
   if (ui::g_drawing == nullptr) return 0;
   return static_cast<uint64_t>(ui::g_drawing->CodePicture(std::string(key), version, width, height, rgba));
+}
+
+void ChoiceIconImage(std::string_view of, std::string_view value, float size) {
+  ImGui::Dummy(ImVec2(size, size));
+  const ImVec2 min = ImGui::GetItemRectMin();
+  const ImVec2 max = ImGui::GetItemRectMax();
+  if (!ImGui::IsItemVisible()) return;
+  const ChoiceIcon icon = StringChoiceIcon(of, value);
+  if (icon.kind == ChoiceIcon::Kind::kPending) return;
+  ImDrawList* draw = ImGui::GetWindowDrawList();
+  if (icon.kind == ChoiceIcon::Kind::kPicture && icon.rgba && icon.width > 0 && icon.height > 0) {
+    const std::string key = "choice:" + std::string(of) + ":" + std::string(value);
+    if (const uint64_t image = EditorImage(key, icon.version, icon.width, icon.height, *icon.rgba)) {
+      const float scale = size / static_cast<float>(std::max(icon.width, icon.height));
+      const ImVec2 extent(static_cast<float>(icon.width) * scale, static_cast<float>(icon.height) * scale);
+      const ImVec2 at(min.x + (size - extent.x) * 0.5f, min.y + (size - extent.y) * 0.5f);
+      draw->AddImage(ImTextureRef(static_cast<ImTextureID>(image)), at, ImVec2(at.x + extent.x, at.y + extent.y));
+      return;
+    }
+  }
+  // No picture: a question mark in a frame.
+  draw->AddRectFilled(min, max, ImGui::GetColorU32(ImGuiCol_FrameBg), ImGui::GetStyle().FrameRounding);
+  const ImVec2 mark = ImGui::CalcTextSize("?");
+  draw->AddText(ImVec2((min.x + max.x - mark.x) * 0.5f, (min.y + max.y - mark.y) * 0.5f), ImGui::GetColorU32(ImGuiCol_TextDisabled), "?");
 }
 
 }  // namespace rexfabric::content

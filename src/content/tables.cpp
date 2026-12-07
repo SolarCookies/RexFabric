@@ -34,6 +34,9 @@ struct Entry {
   // A game table's: what makes its rows, how many times it was asked to (TableChanged), and for which of those its
   // rows were last made. Its rows are out of date while the two differ.
   std::function<bool(TableRows&)> fill;
+  // A game table's label field (TableDecl::label), empty for none, and its rows' pictures (TableDecl::icon).
+  std::string label;
+  std::function<ChoiceIcon(std::string_view)> icon;
   uint64_t changes = 1;
   uint64_t made_for = 0;
   // Being made by some thread now, so a read from inside the making doesn't make it again.
@@ -187,10 +190,32 @@ bool ValidPath(std::string_view path, std::string* why) {
   return true;
 }
 
+// A game's string list as declared: its strings and their labels.
+struct StringList {
+  std::function<std::vector<std::string>()> list;
+  std::function<std::string(std::string_view)> label;
+  std::function<ChoiceIcon(std::string_view)> icon;
+};
+
 // The game's string lists (StringListDecl), by path; declared before Start, so read without a lock after it.
-std::map<std::string, std::function<std::vector<std::string>()>, std::less<>>& StringLists() {
-  static std::map<std::string, std::function<std::vector<std::string>()>, std::less<>> lists;
+std::map<std::string, StringList, std::less<>>& StringLists() {
+  static std::map<std::string, StringList, std::less<>> lists;
   return lists;
+}
+
+// A table's label field, empty for none or a table that isn't there.
+std::string LabelField(std::string_view path) {
+  Registry& registry = Get();
+  std::shared_lock lock(registry.mutex);
+  const Entry* entry = registry.Find(path);
+  return entry ? entry->label : std::string();
+}
+
+// A row's label: its label field's text.
+std::string RowLabel(const nlohmann::json& row, const std::string& field) {
+  if (field.empty() || !row.is_object()) return {};
+  const auto found = row.find(field);
+  return found != row.end() && found->is_string() ? found->get<std::string>() : std::string();
 }
 
 bool TableDeclared(std::string_view path) {
@@ -215,13 +240,59 @@ bool DeclareStringList(StringListDecl decl) {
     RF_ERROR("content: the game's string list {} takes a path that's taken", decl.path);
     return false;
   }
-  StringLists().emplace(std::move(decl.path), std::move(decl.list));
+  StringLists().emplace(std::move(decl.path), StringList{.list = std::move(decl.list), .label = std::move(decl.label), .icon = std::move(decl.icon)});
   return true;
 }
 
 std::vector<std::string> StringChoices(std::string_view of) {
-  if (const auto list = StringLists().find(of); list != StringLists().end()) return list->second();
+  if (const auto list = StringLists().find(of); list != StringLists().end()) return list->second.list();
   return RowNames(of);
+}
+
+std::vector<StringChoice> LabelledStringChoices(std::string_view of) {
+  std::vector<StringChoice> choices;
+  if (const auto list = StringLists().find(of); list != StringLists().end()) {
+    for (std::string& value : list->second.list()) {
+      std::string label = list->second.label ? list->second.label(value) : std::string();
+      choices.push_back({.value = std::move(value), .label = std::move(label)});
+    }
+    return choices;
+  }
+  Ensure(of, false);
+  Registry& registry = Get();
+  std::shared_lock lock(registry.mutex);
+  if (const Entry* entry = registry.Find(of)) {
+    for (const auto& [name, row] : entry->table.rows) choices.push_back({.value = name, .label = RowLabel(row, entry->label)});
+  }
+  return choices;
+}
+
+std::string StringChoiceLabel(std::string_view of, std::string_view value) {
+  if (value.empty()) return {};
+  if (const auto list = StringLists().find(of); list != StringLists().end()) return list->second.label ? list->second.label(value) : std::string();
+  const std::string field = LabelField(of);
+  if (field.empty()) return {};
+  const std::optional<nlohmann::json> row = TableRow(of, value);
+  return row ? RowLabel(*row, field) : std::string();
+}
+
+// A table's picture function, unset for none or a table that isn't there.
+std::function<ChoiceIcon(std::string_view)> TableIcon(std::string_view path) {
+  Registry& registry = Get();
+  std::shared_lock lock(registry.mutex);
+  const Entry* entry = registry.Find(path);
+  return entry ? entry->icon : nullptr;
+}
+
+bool HasChoiceIcons(std::string_view of) {
+  if (const auto list = StringLists().find(of); list != StringLists().end()) return static_cast<bool>(list->second.icon);
+  return static_cast<bool>(TableIcon(of));
+}
+
+ChoiceIcon StringChoiceIcon(std::string_view of, std::string_view value) {
+  if (const auto list = StringLists().find(of); list != StringLists().end()) return list->second.icon ? list->second.icon(value) : ChoiceIcon{};
+  const std::function<ChoiceIcon(std::string_view)> icon = TableIcon(of);
+  return icon ? icon(value) : ChoiceIcon{};
 }
 
 bool DeclareTable(TableDecl decl) {
@@ -248,7 +319,7 @@ bool DeclareTable(TableDecl decl) {
     RF_ERROR("content: the game's table {} is declared twice", decl.path);
     return false;
   }
-  Entry entry{.table = {.path = std::move(decl.path), .help = std::move(decl.help), .row = std::move(decl.row), .game = true}, .fill = std::move(decl.rows)};
+  Entry entry{.table = {.path = std::move(decl.path), .help = std::move(decl.help), .row = std::move(decl.row), .game = true}, .fill = std::move(decl.rows), .label = std::move(decl.label), .icon = std::move(decl.icon)};
   registry.entries.insert(registry.entries.begin() + static_cast<ptrdiff_t>(registry.declared), std::move(entry));
   ++registry.declared;
   return true;

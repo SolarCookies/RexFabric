@@ -200,6 +200,17 @@ class TableRows {
   virtual void Put(std::string_view field, PropertyValue key, PropertyValue value, std::string_view inner = {}) = 0;
 };
 
+// A small picture a game shows beside a string in its pickers (TableDecl::icon, StringListDecl::icon): an item's icon.
+// None draws a question mark, so a list with pictures reads evenly; pending draws nothing yet (the picture is still
+// being read), and the picker asks again next frame.
+struct ChoiceIcon {
+  enum class Kind { kNone, kPending, kPicture } kind = Kind::kNone;
+  uint32_t width = 0;
+  uint32_t height = 0;
+  std::shared_ptr<const std::vector<uint8_t>> rgba;  // RGBA8, rows top first, tightly packed
+  uint64_t version = 0;                              // the same while the pixels are
+};
+
 // A data table of the game's (docs/content_and_classes.md, The game's tables): rows of one of its structs, made from
 // the game's data rather than a file, which mods read as they read their own tables and can't change.
 struct TableDecl {
@@ -212,6 +223,11 @@ struct TableDecl {
   // made, or TableChanged said so), on whatever thread reads it. False when it can't now (off the thread the game's
   // data lives on, or before the data is there): the rows stay as they were until the game calls FillTable.
   std::function<bool(TableRows& rows)> rows;
+  // A text or string field of the row struct naming a row as a player knows it ("title": "Sunflower Seed" for the row
+  // sunflower), which pickers show in place of the row's name; empty for none.
+  std::string label;
+  // A row's picture in pickers, by its name; unset for a table without pictures. On the UI thread, for the rows shown.
+  std::function<ChoiceIcon(std::string_view row)> icon;
 };
 
 // Declares one of the game's tables. Before rexfabric::Start, after its row struct; false (logged) for a bad name, a
@@ -240,6 +256,11 @@ struct StringListDecl {
   std::string path;
   std::string help;
   std::function<std::vector<std::string>()> list;
+  // A string's name as a player knows it, which pickers show in place of the string; empty for none. Unset for none.
+  // On the UI thread, every frame a field holding one of its strings is drawn, so it reads something made already.
+  std::function<std::string(std::string_view value)> label;
+  // A string's picture in pickers; unset for a list without pictures. On the UI thread, for the strings shown.
+  std::function<ChoiceIcon(std::string_view value)> icon;
 };
 
 // Declares one of the game's string lists. Before rexfabric::Start; false (logged) for a bad path, a taken one (a
@@ -249,6 +270,22 @@ bool DeclareStringList(StringListDecl decl);
 // What a string of ValueType::of `of` is picked from: a string list's strings, or a table's row names; empty for
 // neither. Any thread, though a string list is made on the thread asking.
 std::vector<std::string> StringChoices(std::string_view of);
+
+// A string to pick, with its name as a player knows it (TableDecl::label, StringListDecl::label), empty for none.
+struct StringChoice {
+  std::string value;
+  std::string label;
+};
+
+// StringChoices with their labels.
+std::vector<StringChoice> LabelledStringChoices(std::string_view of);
+
+// The label of one string of `of`, empty when it has none or isn't one of them.
+std::string StringChoiceLabel(std::string_view of, std::string_view value);
+
+// Whether the strings of `of` have pictures, and one string's. On the UI thread.
+bool HasChoiceIcons(std::string_view of);
+ChoiceIcon StringChoiceIcon(std::string_view of, std::string_view value);
 
 // Where something is: a position, a rotation (pitch, yaw and roll, in degrees, turned yaw first, then pitch, then
 // roll) and a scale, in the game's units and axes, y up.
@@ -699,6 +736,11 @@ uint64_t GameAssetsRevision(std::string_view type);
 // the pixels don't fill) and outside an editor. One not asked for in a while is freed. On the UI thread, inside an
 // editor.
 uint64_t EditorImage(std::string_view key, uint64_t version, uint32_t width, uint32_t height, std::span<const uint8_t> rgba);
+
+// Draws a string's picture (HasChoiceIcons, StringChoiceIcon) as one ImGui item `size` on a side: the picture as large
+// as fits with its shape kept, a question mark for none, nothing for one still being read. For pickers in editors. On
+// the UI thread, inside an editor.
+void ChoiceIconImage(std::string_view of, std::string_view value, float size);
 
 // A kind of map edit the game offers beside RexFabric's own Spawn: a model swapped, an actor removed. Its functions run
 // on the thread RexFabric ticks on, the game's, and may throw to refuse, with the reason as their message.
