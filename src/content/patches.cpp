@@ -2,10 +2,11 @@
 
 #include <algorithm>
 #include <cctype>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
-#include <unordered_map>
+#include <utility>
 
 #include "../log.h"
 #include "assets.h"
@@ -43,7 +44,8 @@ struct Patch {
   std::vector<Component> components;
 };
 
-// One of the game's objects in the world, as the game said, and the avatars its patches gave it.
+// One of the game's objects in the world with keys of one kind, as the game said, and the avatars that kind's patches
+// gave it. An object can be seen under several kinds at once (a pinata by its tag, and by the pattern it wears).
 struct Seen {
   Object object;
   std::string kind;
@@ -55,11 +57,14 @@ struct Seen {
   uint64_t said = 0;
 };
 
+// What an object is seen as: its address and the kind, lower case.
+using SeenKey = std::pair<uint32_t, std::string>;
+
 struct Registry {
   std::mutex mutex;
   std::vector<std::shared_ptr<const Target>> targets;
   std::vector<Patch> patches;
-  std::unordered_map<uint32_t, Seen> seen;  // by the object's address
+  std::map<SeenKey, Seen> seen;  // an object's kinds next to each other
   // Avatars to remove on the next tick: an object said again with other keys had them.
   std::vector<uint32_t> releasing;
   // The patches were loaded again: every object is adopted again.
@@ -82,8 +87,9 @@ std::shared_ptr<const Target> FindTarget(Registry& registry, std::string_view ki
 std::optional<Object> SeenObject(uint64_t handle) {
   Registry& registry = Get();
   std::lock_guard lock(registry.mutex);
-  const auto found = registry.seen.find(static_cast<uint32_t>(handle));
-  return found != registry.seen.end() ? std::optional<Object>(found->second.object) : std::nullopt;
+  const uint32_t address = static_cast<uint32_t>(handle);
+  const auto found = registry.seen.lower_bound({address, std::string()});
+  return found != registry.seen.end() && found->first.first == address ? std::optional<Object>(found->second.object) : std::nullopt;
 }
 
 // The backing of a target's adopted avatars: the object's place is the target's to say, and nothing of the game's is
@@ -115,7 +121,7 @@ bool Names(const Patch& patch, const Seen& seen) {
 
 // One adoption to make outside the lock, as adopting runs the components and their events.
 struct Adoption {
-  uint32_t address = 0;
+  SeenKey seen;
   uint64_t said = 0;
   std::string patch;
   std::string for_class;
@@ -174,13 +180,19 @@ void ObjectEntered(std::string_view kind, const Object& object, std::vector<std:
   std::lock_guard lock(registry.mutex);
   if (!FindTarget(registry, kind)) return;
   keys = LowerAll(keys);
-  const auto found = registry.seen.find(object.address);
+  const SeenKey key{object.address, Lower(kind)};
+  const auto found = registry.seen.find(key);
   if (found != registry.seen.end()) {
     Seen& seen = found->second;
-    if (seen.object == object && Lower(seen.kind) == Lower(kind) && seen.keys == keys) return;
+    if (seen.object == object && seen.keys == keys) return;
     registry.releasing.insert(registry.releasing.end(), seen.avatars.begin(), seen.avatars.end());
   }
-  registry.seen[object.address] = Seen{.object = object, .kind = std::string(kind), .keys = std::move(keys), .said = registry.next_said++};
+  // No keys of the kind: it's no longer seen as one, and its patches of the kind come off.
+  if (keys.empty()) {
+    if (found != registry.seen.end()) registry.seen.erase(found);
+    return;
+  }
+  registry.seen[key] = Seen{.object = object, .kind = std::string(kind), .keys = std::move(keys), .said = registry.next_said++};
 }
 
 void ObjectLeft(const Object& object) {
@@ -188,10 +200,11 @@ void ObjectLeft(const Object& object) {
   {
     Registry& registry = Get();
     std::lock_guard lock(registry.mutex);
-    const auto found = registry.seen.find(object.address);
-    if (found == registry.seen.end()) return;
-    avatars = std::move(found->second.avatars);
-    registry.seen.erase(found);
+    auto it = registry.seen.lower_bound({object.address, std::string()});
+    while (it != registry.seen.end() && it->first.first == object.address) {
+      avatars.insert(avatars.end(), it->second.avatars.begin(), it->second.avatars.end());
+      it = registry.seen.erase(it);
+    }
   }
   for (auto it = avatars.rbegin(); it != avatars.rend(); ++it) RemoveAvatar(*it);
 }
@@ -242,20 +255,20 @@ void TickPatches() {
     }
     releasing.insert(releasing.end(), registry.releasing.begin(), registry.releasing.end());
     registry.releasing.clear();
-    for (auto& [address, seen] : registry.seen) {
+    for (auto& [key, seen] : registry.seen) {
       if (seen.adopted) continue;
       seen.adopted = true;
       const std::shared_ptr<const Target> target = FindTarget(registry, seen.kind);
       if (!target) continue;
       for (const Patch& patch : registry.patches) {
-        if (Names(patch, seen)) adoptions.push_back({.address = address, .said = seen.said, .patch = patch.path, .for_class = target->decl.for_class, .backing = target->backing, .components = patch.components});
+        if (Names(patch, seen)) adoptions.push_back({.seen = key, .said = seen.said, .patch = patch.path, .for_class = target->decl.for_class, .backing = target->backing, .components = patch.components});
       }
     }
   }
   for (const uint32_t id : releasing) RemoveAvatar(id);
   for (const Adoption& adoption : adoptions) {
     std::string why;
-    const uint32_t id = AdoptAvatar(adoption.for_class, adoption.backing, adoption.address, adoption.components, &why);
+    const uint32_t id = AdoptAvatar(adoption.for_class, adoption.backing, adoption.seen.first, adoption.components, &why);
     if (id == 0) {
       RF_WARN("content: {} couldn't adopt an object: {}", adoption.patch, why);
       continue;
@@ -265,7 +278,7 @@ void TickPatches() {
       Registry& registry = Get();
       std::lock_guard lock(registry.mutex);
       // It left, or was said again, while its components attached.
-      const auto found = registry.seen.find(adoption.address);
+      const auto found = registry.seen.find(adoption.seen);
       if (found != registry.seen.end() && found->second.said == adoption.said) {
         found->second.avatars.push_back(id);
         kept = true;

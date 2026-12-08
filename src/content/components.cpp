@@ -152,7 +152,7 @@ bool DeclareComponent(ComponentDecl decl) {
   }
   // Each type is also a class below Component with its properties, so mods' component classes can be below it.
   ClassDecl as_class{.path = decl.path, .parent = std::string(kComponentClass), .help = decl.help, .properties = decl.properties};
-  auto type = std::make_shared<ComponentType>(ComponentType{.path = std::move(decl.path), .help = std::move(decl.help), .for_class = std::move(decl.for_class), .transform = decl.transform, .attach = std::move(decl.attach), .tick = std::move(decl.tick), .detach = std::move(decl.detach), .apply = std::move(decl.apply)});
+  auto type = std::make_shared<ComponentType>(ComponentType{.path = std::move(decl.path), .help = std::move(decl.help), .for_class = std::move(decl.for_class), .transform = decl.transform, .attach = std::move(decl.attach), .tick = std::move(decl.tick), .detach = std::move(decl.detach), .apply = std::move(decl.apply), .socket = std::move(decl.socket)});
   for (PropertyDecl& property : decl.properties) type->properties.push_back({.name = std::move(property.name), .type = std::move(property.type), .value = ToJson(property.value), .help = std::move(property.help)});
   const auto anything = [](std::string_view, std::string*) { return true; };
   if (!CheckDeclared(type->properties, LoadedTypes(), anything, &why)) {

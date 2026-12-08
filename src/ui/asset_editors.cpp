@@ -1659,6 +1659,9 @@ std::vector<EditorProblem> MapEditEditor::Problems() {
   return problems;
 }
 
+// The avatar patch whose components are being drawn (content::EditingAvatarPatch), null outside. The UI thread's alone.
+const content::AvatarPatchAsset* g_editing_patch = nullptr;
+
 // An avatar patch (docs/content_and_classes.md, Avatar patches): what it targets, the keys of the objects it adopts,
 // picked from the target's, and the components it puts on each, as a class's components are edited.
 class AvatarPatchEditor final : public DocumentEditor<content::AvatarPatchAsset> {
@@ -1716,7 +1719,10 @@ void AvatarPatchEditor::DrawContents() {
   DrawKeys();
   ImGui::SeparatorText("Components");
   ImGui::TextDisabled("Put on each object it adopts, as an avatar class's components are.");
+  // The game's string lists the components' values are picked from may offer what suits the objects it adopts.
+  g_editing_patch = &document_;
   components_.Draw(document_.components, host_.Types(), choices_);
+  g_editing_patch = nullptr;
   if (document_.components.empty()) ImGui::TextDisabled("No components yet");
   if (glass::Button("Add Component", glass::kCreate)) components_.Add(document_.components);
   ImGui::SetItemTooltip("A component of each object it adopts; Add Child puts one on another component");
@@ -2437,3 +2443,12 @@ std::unique_ptr<AssetEditor> OpenMetadataEditor(EditorHost& host, const std::str
 }
 
 }  // namespace rexfabric::ui
+
+namespace rexfabric::content {
+
+std::optional<EditedPatch> EditingAvatarPatch() {
+  if (ui::g_editing_patch == nullptr) return std::nullopt;
+  return EditedPatch{.target = ui::g_editing_patch->target, .keys = ui::g_editing_patch->keys};
+}
+
+}  // namespace rexfabric::content

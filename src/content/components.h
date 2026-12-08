@@ -47,6 +47,7 @@ struct ComponentType {
   std::function<void(ComponentContext&)> tick;
   std::function<void(ComponentContext&)> detach;
   std::function<void(ComponentContext&)> apply;
+  std::function<std::optional<Transform>(const Object&, const AvatarValues&)> socket;  // ComponentDecl::socket
 };
 
 std::shared_ptr<const ComponentType> FindComponentType(std::string_view path);

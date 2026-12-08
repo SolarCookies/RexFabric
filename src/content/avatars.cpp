@@ -39,6 +39,9 @@ struct Part {
   std::map<std::string, PropertyValue> values;
   std::any state;
   bool ticking = true;
+  // Where its type's socket (ComponentDecl::socket) put it when last asked, under the registry's lock; none for a part
+  // its avatar places.
+  std::optional<Transform> socket;
 };
 
 struct Avatar {
@@ -155,12 +158,26 @@ void RunPart(Avatar& avatar, size_t index, const std::vector<Transform>& world, 
   if (!ran && what == "tick") part.ticking = false;
 }
 
-// Where each part is in the world, the avatar being at `at`.
+// Where each part is in the world, the avatar being at `at`: on the part above it, or where its socket last put it.
 std::vector<Transform> PartPlaces(const Avatar& avatar, const Transform& at) {
   std::vector<Transform> world;
   world.reserve(avatar.parts.size());
-  for (const Part& part : avatar.parts) world.push_back(Compose(part.parent < 0 ? at : world[static_cast<size_t>(part.parent)], part.local));
+  for (const Part& part : avatar.parts) {
+    const Transform& base = part.socket ? *part.socket : part.parent < 0 ? at : world[static_cast<size_t>(part.parent)];
+    world.push_back(Compose(base, part.local));
+  }
   return world;
+}
+
+// Asks each socketed part's type where the game puts it now. On the thread avatars tick on.
+void FindSockets(Avatar& avatar) {
+  for (Part& part : avatar.parts) {
+    if (!part.type->socket) continue;
+    std::optional<Transform> at;
+    Guarded(avatar, "the socket of " + part.name, [&] { at = part.type->socket(avatar.object, part.values); });
+    std::lock_guard lock(Get().mutex);
+    part.socket = std::move(at);
+  }
 }
 
 Transform PlaceOf(const Avatar& avatar) {
@@ -251,6 +268,7 @@ uint32_t Start(const std::shared_ptr<Avatar>& avatar, const Transform& at) {
     }
     registry.avatars.push_back(avatar);
   }
+  FindSockets(*avatar);
   const std::vector<Transform> world = PartPlaces(*avatar, at);
   for (size_t i = 0; i < avatar->parts.size() && !avatar->removed; ++i) RunPart(*avatar, i, world, 0.0, avatar->parts[i].type->attach, "attach");
   for (size_t i = 0; i < avatar->parts.size() && !avatar->removed; ++i) FirePart(*avatar, avatar->parts[i], Events().attached);
@@ -645,6 +663,7 @@ void TickAvatars(double seconds) {
       if (avatar->removed) continue;
       avatar->at = now;
     }
+    FindSockets(*avatar);
     const std::vector<Transform> world = PartPlaces(*avatar, now);
     for (size_t i = 0; i < avatar->parts.size() && !avatar->removed; ++i) {
       if (avatar->parts[i].ticking) RunPart(*avatar, i, world, seconds, avatar->parts[i].type->tick, "tick");

@@ -352,10 +352,13 @@ bool DeclarePatchTarget(PatchTargetDecl decl);
 // The kinds the game declared, in order.
 std::vector<std::string> PatchTargetKinds();
 // One of the game's objects is in the world with these keys of a target's kind: the patches naming one of them adopt it
-// on the next tick. Saying it again with other keys adopts it again as they say. Any thread.
+// on the next tick. Saying it again with other keys adopts it again as they say; with none, that kind's patches come
+// off it. An object has keys of each kind on their own: a pinata by its tag, and by the pattern it wears, keeps both
+// kinds' patches. Any thread.
 void ObjectEntered(std::string_view kind, const Object& object, std::vector<std::string> keys);
-// It's leaving the world: its patches' avatars go at once, their components detached while the object can still be
-// read. On the thread avatars tick on; from any other thread they go on the next tick, as `where` finds it gone.
+// It's leaving the world: its patches' avatars of every kind go at once, their components detached while the object can
+// still be read. On the thread avatars tick on; from any other thread they go on the next tick, as `where` finds it
+// gone.
 void ObjectLeft(const Object& object);
 
 // Avatars for the game (docs/content_and_classes.md, Avatars): what a game's own code needs to turn its objects into
@@ -444,6 +447,13 @@ struct ComponentDecl {
   // context's properties the new ones and its state kept. Unset: the component is detached and attached again with
   // them, so any component can be changed, as one of its own does it more smoothly.
   std::function<void(ComponentContext& context)> apply;
+  // Where the game puts it in the world now, for a component the game places itself rather than its avatar (a socket on
+  // a bone, which moves as the model is animated): given the game's object its avatar is and the component's values,
+  // its place, or none for where its avatar and the components above it put it (no object, no such bone). Its own
+  // transform is then an offset from there, and the components on it follow it. Asked once a tick, before its avatar's
+  // components tick, and as its avatar's components attach; on the thread avatars tick on. Unset for a component its
+  // avatar places.
+  std::function<std::optional<Transform>(const Object& object, const AvatarValues& values)> socket;
 };
 
 // Declares one of the game's components. Before rexfabric::Start; false (logged) for a bad path, a taken one, or a
@@ -742,6 +752,22 @@ uint64_t GameAssetsRevision(std::string_view type);
 // the pixels don't fill) and outside an editor. One not asked for in a while is freed. On the UI thread, inside an
 // editor.
 uint64_t EditorImage(std::string_view key, uint64_t version, uint32_t width, uint32_t height, std::span<const uint8_t> rgba);
+
+// Edits a value of `type` with RexFabric's own widget for it, as the field table edits a field (an asset picked from the
+// ones its mod may name, an enum's dropdown, a number), for a type's own editor or a field's widget to edit values it
+// keeps deeper in its fields (a modifier of one of a map's entries). `value` is the value as JSON text (empty for none)
+// and holds the edited value when it gives true. `id` is its ImGui id; it's as wide as there's room for. False and drawn
+// as nothing outside an editor. On the UI thread, inside an editor.
+bool EditValue(const char* id, const ValueType& type, std::string& value);
+
+// The avatar patch whose editor is drawing its components now: what it targets and the keys it names, for a string
+// list whose strings depend on what the patch adopts (StringListDecl::list: the bones of the pinatas wearing a pattern).
+// None outside one. On the UI thread.
+struct EditedPatch {
+  std::string target;
+  std::vector<std::string> keys;
+};
+std::optional<EditedPatch> EditingAvatarPatch();
 
 // Draws a string's picture (HasChoiceIcons, StringChoiceIcon) as one ImGui item `size` on a side: the picture as large
 // as fits with its shape kept, a question mark for none, nothing for one still being read. For pickers in editors. On

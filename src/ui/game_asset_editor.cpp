@@ -46,20 +46,26 @@ std::string Lower(std::string_view text) {
 
 bool Same(std::string_view a, std::string_view b) { return Lower(a) == Lower(b); }
 
-// The model of the editor whose type's own editor is being drawn, which makes its pictures (content::EditorImage);
-// null outside one. The UI thread's alone.
-MenuModel* g_drawing = nullptr;
+// The editor whose fields are being drawn: its model, which makes its pictures (content::EditorImage), and the types
+// and choices its asset's mod may name, which its values are edited with (content::EditValue). Null outside one. The UI
+// thread's alone.
+struct DrawingEditor {
+  MenuModel* model = nullptr;
+  const content::TypeLookup* types = nullptr;
+  const TypeChoices* choices = nullptr;
+};
+DrawingEditor g_drawing;
 
 // Sets g_drawing while it's in scope.
 class Drawing {
  public:
-  explicit Drawing(MenuModel& model) : before_(std::exchange(g_drawing, &model)) {}
+  Drawing(MenuModel& model, const content::TypeLookup& types, const TypeChoices& choices) : before_(std::exchange(g_drawing, {.model = &model, .types = &types, .choices = &choices})) {}
   ~Drawing() { g_drawing = before_; }
   Drawing(const Drawing&) = delete;
   Drawing& operator=(const Drawing&) = delete;
 
  private:
-  MenuModel* before_;
+  DrawingEditor before_;
 };
 
 // The asset with each field's value under the field's own name (files may write it in another case), and each field
@@ -195,10 +201,11 @@ class GameAssetEditor final : public DocumentEditor<AssetDocument> {
 
   // The fields, the type's own editor and what's wrong; for an asset without a graph, its preview first.
   void DrawFields() {
-    // Pictures made in code (content::EditorImage) for the fields' pickers too, not only the type's own editor.
-    const Drawing drawing(host_.model());
-    if (!HasGraph() && type_->preview) DrawPreview(std::min(ImGui::GetContentRegionAvail().x, ImGui::GetFontSize() * kPreviewSize));
+    // Pictures made in code (content::EditorImage) and values edited (content::EditValue) for the fields' pickers and
+    // widgets too, not only the type's own editor.
     const TypeChoices choices = host_.Choices(content::ModOf(path_));
+    const Drawing drawing(host_.model(), host_.Types(), choices);
+    if (!HasGraph() && type_->preview) DrawPreview(std::min(ImGui::GetContentRegionAvail().x, ImGui::GetFontSize() * kPreviewSize));
     const std::vector<const AssetField*> before = content::ShownFields(*type_, document_.asset);
     bool changed = false;
     if (BeginLabelTable("##game_asset")) {
@@ -242,17 +249,13 @@ class GameAssetEditor final : public DocumentEditor<AssetDocument> {
     return true;
   }
 
-  // The type's own editor (AssetTypeDecl::editor), below the table: the asset's fields as JSON text, taken back when it
-  // says it changed them. True when it did.
+  // The type's own editor (AssetTypeDecl::editor), below the table, inside DrawFields' Drawing: the asset's fields as JSON
+  // text, taken back when it says it changed them. True when it did.
   bool DrawOwnEditor() {
     if (!type_->editor) return false;
     std::string json = document_.asset.dump();
-    bool changed = false;
     ImGui::PushID("##own_editor");
-    {
-      const Drawing drawing(host_.model());
-      changed = type_->editor(path_, json);
-    }
+    const bool changed = type_->editor(path_, json);
     ImGui::PopID();
     if (!changed) return false;
     nlohmann::json edited = nlohmann::json::parse(json, nullptr, false);
@@ -395,8 +398,17 @@ std::unique_ptr<AssetEditor> OpenGameAssetEditor(EditorHost& host, const std::st
 namespace rexfabric::content {
 
 uint64_t EditorImage(std::string_view key, uint64_t version, uint32_t width, uint32_t height, std::span<const uint8_t> rgba) {
-  if (ui::g_drawing == nullptr) return 0;
-  return static_cast<uint64_t>(ui::g_drawing->CodePicture(std::string(key), version, width, height, rgba));
+  if (ui::g_drawing.model == nullptr) return 0;
+  return static_cast<uint64_t>(ui::g_drawing.model->CodePicture(std::string(key), version, width, height, rgba));
+}
+
+bool EditValue(const char* id, const ValueType& type, std::string& value) {
+  if (ui::g_drawing.types == nullptr || ui::g_drawing.choices == nullptr) return false;
+  nlohmann::json held = value.empty() ? nlohmann::json() : nlohmann::json::parse(value, nullptr, false);
+  if (held.is_discarded()) held = nullptr;
+  if (!ui::ValueField(id, type, held, *ui::g_drawing.types, *ui::g_drawing.choices)) return false;
+  value = held.dump();
+  return true;
 }
 
 void ChoiceIconImage(std::string_view of, std::string_view value, float size) {
