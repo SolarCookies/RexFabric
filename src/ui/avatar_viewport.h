@@ -4,6 +4,7 @@
 // it, its transform changing as it's dragged.
 //
 //   drag            go round the avatar (left or right button, away from the gizmo)
+//   middle drag     move what it goes round with the pointer, as Blender's middle mouse pan
 //   wheel           nearer and further
 //   click a marker  select its component
 //   W, E, R         move, turn, scale, while the pointer is over it
@@ -15,6 +16,11 @@
 //
 // A game asset type's viewport (docs/content_and_classes.md, Asset viewports) is the same viewport with playback
 // controls in place of the component tools: Play and Pause, Restart, Loop and how long it's played.
+//
+// Over its top left: the background's colour, the floor (none, the grid, or solid), the stage's lighting (the game's,
+// dim or dark, to see what glows) and Auto Focus (the framing following what moves; off by default, but on for a
+// viewport's first two seconds, so what it opens on is framed as it comes in), the same for every viewport while the
+// program runs.
 //
 // Given where to keep it, the toolbar has Capture Thumbnail, which keeps the camera (and an asset viewport's play time)
 // as the asset's thumbnail framing (content/thumbnail_view.h), and Clear, which goes back to the default framing.
@@ -78,7 +84,12 @@ class AvatarViewport {
   enum class Tool { kMove, kTurn, kScale };
 
   void DrawToolbar(std::optional<content::ThumbnailView>* thumbnail);
+  // The background, floor and lighting pickers over the canvas' top left.
+  void DrawLookControls(const ImVec2& origin);
   void TakeCamera(bool hovered, bool dragging);
+  // Moves what the camera goes round with the pointer: along the camera's right and up, by as much in the avatar's
+  // units as the pointer moved across the view at that distance.
+  void Pan(const ImVec2& delta, const std::array<float, 16>& view, const std::array<float, 16>& projection, float distance, float height);
 
   uint64_t id_;
   double yaw_;
@@ -88,6 +99,10 @@ class AvatarViewport {
   Tool tool_ = Tool::kMove;
   bool local_ = true;      // the gizmo along the component's own axes, not the avatar's
   bool dragging_ = false;  // the camera is being dragged round
+  bool panning_ = false;   // what it goes round is being moved with the middle button
+  std::array<double, 3> pan_{0.0, 0.0, 0.0};
+  uint32_t refocus_ = 0;  // goes up with Reset View: the game frames what it shows again
+  std::optional<double> opened_;  // when it was first drawn (ImGui's time): it follows what it shows for a while
   bool held_ = false;
   bool playing_ = true;
   bool looping_ = true;

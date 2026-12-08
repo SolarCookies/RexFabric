@@ -19,4 +19,25 @@ namespace rexfabric::ui {
 
 std::unique_ptr<AssetEditor> OpenGameAssetEditor(EditorHost& host, const std::string& path);
 
+// The editor drawing a game's own widgets now: its model makes the pictures content::EditorImage asks for, and
+// content::EditValue edits with its types and choices.
+struct DrawingEditor {
+  MenuModel* model = nullptr;
+  const content::TypeLookup* types = nullptr;
+  const TypeChoices* choices = nullptr;
+};
+
+// Makes an editor the one drawing while it's in scope, around a game asset type's own editor or a library item's view,
+// and puts back the one before as it goes. The UI thread's alone.
+class EditorDrawing {
+ public:
+  EditorDrawing(MenuModel& model, const content::TypeLookup& types, const TypeChoices& choices);
+  ~EditorDrawing();
+  EditorDrawing(const EditorDrawing&) = delete;
+  EditorDrawing& operator=(const EditorDrawing&) = delete;
+
+ private:
+  DrawingEditor before_;
+};
+
 }  // namespace rexfabric::ui

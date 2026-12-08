@@ -26,6 +26,9 @@ struct PatchTargetView {
   std::string help;
   std::string for_class;
   std::vector<std::string> keys;
+  std::function<AssetViewportScene(const std::vector<std::string>& keys)> preview;  // the patch editor's viewport, unset for none
+  std::optional<ViewportFraming> thumbnail;                                      // its patches' thumbnails, unset for the icon
+  std::function<AssetViewportScene(const std::vector<std::string>& keys)> thumbnail_preview;
 };
 std::optional<PatchTargetView> FindPatchTarget(std::string_view kind);
 

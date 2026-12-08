@@ -5,9 +5,11 @@
 #include <cctype>
 #include <cmath>
 #include <functional>
+#include <iterator>
 #include <memory>
 #include <numbers>
 #include <optional>
+#include <vector>
 
 #include "../content/values.h"
 #include "../content/viewport.h"
@@ -45,6 +47,35 @@ constexpr int kRingSegments = 64;
 constexpr float kRingThickness = 1.5f;  // of the viewport's height, in clip space (ImGuizmo's default is 0.1)
 constexpr float kMarkerRadius = 5.0f;
 constexpr float kPickRadius = 9.0f;
+
+// The floor picker's names, by content::ViewportFloor.
+constexpr const char* kFloorNames[] = {"No floor", "Grid floor", "Solid floor"};
+constexpr const char* kLightingNames[] = {"Game's light", "Dim light", "Dark"};
+// What the look pickers chose, the same for every viewport while the program runs: the background's colour (none for
+// the look's own), the floor, the lighting, and whether the framing follows what moves.
+struct LookChoices {
+  std::optional<ImVec4> background;
+  content::ViewportFloor floor = content::ViewportFloor::kGrid;
+  content::ViewportLighting lighting = content::ViewportLighting::kGame;
+  bool auto_focus = false;
+};
+
+LookChoices& Choices() {
+  static LookChoices choices;
+  return choices;
+}
+
+// A background colour picked is a gradient down to this much of it; the solid floor is the background toned toward a
+// mid grey, so it reads against it in any colour; and it reaches this many grids out, to the horizon.
+constexpr float kBackgroundBottomShade = 0.75f;
+constexpr float kFloorShade = 0.55f;
+constexpr float kFloorGrey = 0.14f;
+constexpr float kSolidFloorGrids = 60.0f;
+// How long a viewport follows what it shows after it opens, whatever Auto Focus says, so an asset opened is framed as
+// it comes in (its model shown a tick late, its animation's first pose, its effect's first particles).
+constexpr double kOpeningFocusSeconds = 2.0;
+// The pickers' widths, in font sizes.
+constexpr float kPickerWidth = 7.5f;
 
 constexpr const char* kNoRenderer = "No viewport renderer: the game has not registered one, so avatars can't be previewed. Components can still be edited by their values.";
 
@@ -112,6 +143,24 @@ class GroundPen {
     draw_->AddLine(ToScreen(a), ToScreen(b), colour, thickness);
   }
 
+  // The square of the ground `reach` each side of the feet, filled: the part behind the near plane cut away, so the rest
+  // stays one convex shape however the camera looks at it.
+  void Fill(float reach, ImU32 colour) const {
+    const std::array<std::array<float, 3>, 4> corners = {ToCamera(-reach, -reach), ToCamera(reach, -reach), ToCamera(reach, reach), ToCamera(-reach, reach)};
+    std::vector<ImVec2> points;
+    for (size_t i = 0; i < corners.size(); ++i) {
+      const std::array<float, 3>& a = corners[i];
+      const std::array<float, 3>& b = corners[(i + 1) % corners.size()];
+      const bool a_in = a[2] <= near_z_, b_in = b[2] <= near_z_;
+      if (a_in) points.push_back(ToScreen(a));
+      if (a_in != b_in) {
+        const float t = (near_z_ - a[2]) / (b[2] - a[2]);
+        points.push_back(ToScreen({a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, near_z_}));
+      }
+    }
+    if (points.size() >= 3) draw_->AddConvexPolyFilled(points.data(), static_cast<int>(points.size()), colour);
+  }
+
   // Where a point of the ground lands on the screen; none behind the near plane.
   std::optional<ImVec2> Point(float x, float z) const {
     const std::array<float, 3> c = ToCamera(x, z);
@@ -150,6 +199,13 @@ void DrawGround(ImDrawList* draw, const Matrix& view, const Matrix& projection, 
     pen.Line(at, -reach, at, reach, colour);
     pen.Line(-reach, at, reach, at, colour);
   }
+}
+
+// The solid floor under the camera, in the background's colour toned toward grey.
+void DrawSolidFloor(ImDrawList* draw, const Matrix& view, const Matrix& projection, const ImVec2& origin, const ImVec2& size, const ImVec4& background) {
+  const GroundPen pen(draw, view, projection, origin, size);
+  const ImVec4 floor(background.x * kFloorShade + kFloorGrey, background.y * kFloorShade + kFloorGrey, background.z * kFloorShade + kFloorGrey, 1.0f);
+  pen.Fill(GridStep(view) * static_cast<float>(kGridLines) * kSolidFloorGrids, ImGui::ColorConvertFloat4ToU32(floor));
 }
 
 // The class's rings (content.h, ClassDecl::rings) on the ground round the avatar's feet, each labelled where it crosses
@@ -194,21 +250,22 @@ struct Placed {
   std::string name;
   content::Transform world;
   content::Transform parent;
+  std::string parent_name;  // the component it's under, empty for one on the avatar
   bool has_place = true;
   const content::Component* component = nullptr;
   std::shared_ptr<const content::ComponentType> type;
   content::Component* own = nullptr;
 };
 
-void Place(const std::vector<content::Component>& components, const content::Transform& parent, std::vector<content::Component>* own, std::vector<Placed>& out) {
+void Place(const std::vector<content::Component>& components, const content::Transform& parent, std::vector<content::Component>* own, std::vector<Placed>& out, const std::string& parent_name = {}) {
   for (size_t i = 0; i < components.size(); ++i) {
     const content::Component& component = components[i];
     const std::shared_ptr<const content::ComponentType> type = content::FindComponentType(component.type);
     const bool has_place = !type || type->transform;
     // A component without a place of its own is where the one above it is, as its children are.
     const content::Transform world = has_place ? content::Compose(parent, component.transform) : parent;
-    out.push_back({.name = component.name, .world = world, .parent = parent, .has_place = has_place, .component = &component, .type = type, .own = own ? &(*own)[i] : nullptr});
-    Place(component.children, world, own ? &(*own)[i].children : nullptr, out);
+    out.push_back({.name = component.name, .world = world, .parent = parent, .parent_name = parent_name, .has_place = has_place, .component = &component, .type = type, .own = own ? &(*own)[i] : nullptr});
+    Place(component.children, world, own ? &(*own)[i].children : nullptr, out, component.name);
   }
 }
 
@@ -218,11 +275,12 @@ double Tidy(double value) {
   return tidy == 0.0 ? 0.0 : tidy;
 }
 
-// The placed components as the game is given them.
+// The placed components as the game is given them, each with the one it's under, so a game whose stage places a
+// component itself (a socket on a bone) places the ones under it from there.
 std::vector<content::ViewportPart> PartsOf(const std::vector<Placed>& placed) {
   std::vector<content::ViewportPart> parts;
   for (const Placed& component : placed) {
-    content::ViewportPart part{.name = component.name, .type = component.component->type, .world = component.world, .own = component.own != nullptr};
+    content::ViewportPart part{.name = component.name, .type = component.component->type, .world = component.world, .own = component.own != nullptr, .parent = component.parent_name, .local = component.has_place ? component.component->transform : content::Transform{}};
     if (component.type) {
       part.values = content::ComponentValues(*component.type, *component.component);
     }
@@ -297,8 +355,10 @@ void AvatarViewport::DrawToolbar(std::optional<content::ThumbnailView>* thumbnai
     yaw_ = kViewportStartYaw;
     pitch_ = kViewportStartPitch;
     zoom_ = 1.0;
+    pan_ = {0.0, 0.0, 0.0};
+    ++refocus_;
   }
-  ImGui::SetItemTooltip("Back to the camera it started with. Drag to go round it, the wheel to come nearer");
+  ImGui::SetItemTooltip("Back to the camera it started with. Drag to go round it, drag with the middle button to move it, the wheel to come nearer");
   if (thumbnail) {
     ImGui::SameLine();
     if (glass::SmallButton("Capture Thumbnail", thumbnail->has_value() ? glass::kAccent : glass::kNeutral)) *thumbnail = content::ThumbnailView{.yaw = yaw_, .pitch = pitch_, .zoom = zoom_, .time = playback ? std::optional<double>(time_) : std::nullopt};
@@ -314,6 +374,44 @@ void AvatarViewport::DrawToolbar(std::optional<content::ThumbnailView>* thumbnai
     ImGui::TextDisabled("%.2f s", time_);
     ImGui::SetItemTooltip("How long it's played since it last started");
   }
+}
+
+void AvatarViewport::DrawLookControls(const ImVec2& origin) {
+  LookChoices& choices = Choices();
+  const ImGuiStyle& style = ImGui::GetStyle();
+  ImGui::SetCursorScreenPos(ImVec2(origin.x + style.WindowPadding.x, origin.y + style.WindowPadding.y));
+  ImVec4 colour = choices.background.value_or(CurrentViewportLook().background_top);
+  if (ImGui::ColorEdit3("##background", &colour.x, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_NoLabel)) choices.background = colour;
+  ImGui::SetItemTooltip("The background's colour. Right click it for more ways to pick one");
+  ImGui::SameLine();
+  ImGui::SetNextItemWidth(ImGui::GetFontSize() * kPickerWidth);
+  if (ImGui::BeginCombo("##floor", kFloorNames[static_cast<size_t>(choices.floor)])) {
+    for (size_t i = 0; i < std::size(kFloorNames); ++i) {
+      if (ImGui::Selectable(kFloorNames[i], static_cast<size_t>(choices.floor) == i)) choices.floor = static_cast<content::ViewportFloor>(i);
+    }
+    ImGui::EndCombo();
+  }
+  ImGui::SetItemTooltip("What it stands on: nothing, the grid, or a solid floor");
+  ImGui::SameLine();
+  ImGui::SetNextItemWidth(ImGui::GetFontSize() * kPickerWidth);
+  if (ImGui::BeginCombo("##lighting", kLightingNames[static_cast<size_t>(choices.lighting)])) {
+    for (size_t i = 0; i < std::size(kLightingNames); ++i) {
+      if (ImGui::Selectable(kLightingNames[i], static_cast<size_t>(choices.lighting) == i)) choices.lighting = static_cast<content::ViewportLighting>(i);
+    }
+    ImGui::EndCombo();
+  }
+  ImGui::SetItemTooltip("How it's lit: as the game lights it, dimmer, or dark, to see what glows");
+  ImGui::SameLine();
+  ImGui::Checkbox("Auto Focus", &choices.auto_focus);
+  ImGui::SetItemTooltip("Whether the camera follows what it shows as it moves (a running pinata, an effect's particles). Off, it's framed once and stays: Reset View frames it again");
+}
+
+void AvatarViewport::Pan(const ImVec2& delta, const std::array<float, 16>& view, const std::array<float, 16>& projection, float distance, float height) {
+  if (distance <= 0.0f || height <= 0.0f || projection[5] == 0.0f) return;
+  // The view's rows hold the camera's right and up (row vectors); a pixel is this much of the avatar's space at that
+  // distance, the projection's focal length across half the height.
+  const double per_pixel = 2.0 * distance / (projection[5] * height);
+  for (int i = 0; i < 3; ++i) pan_[i] += (-delta.x * view[i * 4] + delta.y * view[i * 4 + 1]) * per_pixel;
 }
 
 void AvatarViewport::TakeCamera(bool hovered, bool dragging) {
@@ -356,6 +454,12 @@ bool AvatarViewport::Draw(const ImVec2& size, content::ViewportView view, const 
   view.looping = looping_;
   view.replays = replays_;
   view.hold_framing = held_;
+  view.pan = pan_;
+  view.lighting = Choices().lighting;
+  view.floor = Choices().floor;
+  if (!opened_) opened_ = ImGui::GetTime();
+  view.auto_focus = Choices().auto_focus || ImGui::GetTime() - *opened_ < kOpeningFocusSeconds;
+  view.refocus = refocus_;
   for (content::ViewportPart& part : PartsOf(placed)) view.parts.push_back(std::move(part));
   const std::optional<content::ViewportImage> image = content::ShowViewport(id_, view);
   if (image && image->time) time_ = *image->time;
@@ -382,21 +486,28 @@ bool AvatarViewport::Draw(const ImVec2& size, content::ViewportView view, const 
       const double dx = high[0] - low[0], dy = high[1] - low[1], dz = high[2] - low[2];
       own_radius_ = std::max(kOwnMinRadius, static_cast<float>(std::sqrt(dx * dx + dy * dy + dz * dz) / 2));
     }
-    OwnCamera(yaw_, pitch_, zoom_, own_centre_, own_radius_, canvas.x / canvas.y, camera_view, projection);
+    const std::array<float, 3> at{own_centre_[0] + static_cast<float>(pan_[0]), own_centre_[1] + static_cast<float>(pan_[1]), own_centre_[2] + static_cast<float>(pan_[2])};
+    OwnCamera(yaw_, pitch_, zoom_, at, own_radius_, canvas.x / canvas.y, camera_view, projection);
   }
+  // How far the camera is from what it goes round, for a pan: as the game says, or as the own camera is set.
+  const float focus = game_camera ? image->focus_distance : static_cast<float>(own_radius_ * kOwnDistancePerRadius / zoom_);
   // The background, the ground's grid on it, then the game's image over both: what the game draws covers the grid,
   // and its own background is clear, so the grid shows round it.
   ImDrawList* draw = ImGui::GetWindowDrawList();
   draw->PushClipRect(origin, end, true);
-  const ImU32 top = ImGui::ColorConvertFloat4ToU32(CurrentViewportLook().background_top);
-  const ImU32 bottom = ImGui::ColorConvertFloat4ToU32(CurrentViewportLook().background_bottom);
+  const LookChoices& choices = Choices();
+  const ImVec4 top_colour = choices.background.value_or(CurrentViewportLook().background_top);
+  const ImVec4 bottom_colour = choices.background ? ImVec4(top_colour.x * kBackgroundBottomShade, top_colour.y * kBackgroundBottomShade, top_colour.z * kBackgroundBottomShade, 1.0f) : CurrentViewportLook().background_bottom;
+  const ImU32 top = ImGui::ColorConvertFloat4ToU32(top_colour);
+  const ImU32 bottom = ImGui::ColorConvertFloat4ToU32(bottom_colour);
   draw->AddRectFilledMultiColor(origin, end, top, top, bottom, bottom);
   ImGuizmo::SetDrawlist(draw);
   ImGuizmo::SetGizmoSizeClipSpace(kGizmoSize);
   ImGuizmo::SetRect(origin.x, origin.y, canvas.x, canvas.y);
   ImGuizmo::SetOrthographic(game_camera && image->orthographic);
   ImGuizmo::PushID(static_cast<int>(id_));
-  DrawGround(draw, camera_view, projection, origin, canvas);
+  if (choices.floor == content::ViewportFloor::kGrid) DrawGround(draw, camera_view, projection, origin, canvas);
+  else if (choices.floor == content::ViewportFloor::kSolid) DrawSolidFloor(draw, camera_view, projection, origin, canvas, top_colour);
   if (image && image->texture != 0) draw->AddImage(ImTextureRef(static_cast<ImTextureID>(image->texture)), origin, end, ImVec2(0.0f, 0.0f), ImVec2(image->uv_max[0], image->uv_max[1]));
   // Over the game's image, as wireframes are drawn over what they measure.
   if (!view.class_path.empty()) DrawRings(draw, content::RingsOf(view.class_path, view.values), camera_view, projection, origin, canvas);
@@ -451,23 +562,30 @@ bool AvatarViewport::Draw(const ImVec2& size, content::ViewportView view, const 
   // pointer is on the gizmo, as ImGuizmo only takes a click when no item was hovered the frame before.
   const bool over_gizmo = chosen != placed.end() && (ImGuizmo::IsOver() || ImGuizmo::IsUsingAny());
   bool hovered = ImGui::IsWindowHovered();
-  if (!over_gizmo || dragging_) {
+  if (!over_gizmo || dragging_ || panning_) {
     ImGui::SetCursorScreenPos(origin);
-    ImGui::InvisibleButton("##canvas", canvas, ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
+    // The look pickers drawn after it go over it.
+    ImGui::SetNextItemAllowOverlap();
+    ImGui::InvisibleButton("##canvas", canvas, ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight | ImGuiButtonFlags_MouseButtonMiddle);
     hovered = ImGui::IsItemHovered();
     if (ImGui::IsItemActivated()) {
-      if (under_mouse) selected = under_mouse->name;
-      dragging_ = !under_mouse;
+      // The middle button pans; the others select a marker or go round.
+      panning_ = ImGui::IsMouseDown(ImGuiMouseButton_Middle) && !ImGui::IsMouseDown(ImGuiMouseButton_Left) && !ImGui::IsMouseDown(ImGuiMouseButton_Right);
+      if (!panning_ && under_mouse) selected = under_mouse->name;
+      dragging_ = !panning_ && !under_mouse;
     }
-    if (!ImGui::IsItemActive()) dragging_ = false;
+    if (!ImGui::IsItemActive()) dragging_ = panning_ = false;
   }
   TakeCamera(hovered, dragging_);
+  if (panning_) Pan(ImGui::GetIO().MouseDelta, camera_view, projection, focus, canvas.y);
+  DrawLookControls(origin);
 
   // Why there's nothing to see, over the background.
   const char* message = !image ? kNoRenderer : !image->message.empty() ? image->message.c_str() : nullptr;
   if (message) {
     const float wrap = canvas.x - ImGui::GetStyle().WindowPadding.x * 2.0f;
-    ImGui::SetCursorScreenPos(ImVec2(origin.x + ImGui::GetStyle().WindowPadding.x, origin.y + ImGui::GetStyle().WindowPadding.y));
+    // Below the look pickers.
+    ImGui::SetCursorScreenPos(ImVec2(origin.x + ImGui::GetStyle().WindowPadding.x, origin.y + ImGui::GetStyle().WindowPadding.y * 2.0f + ImGui::GetFrameHeight()));
     ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + wrap);
     ImGui::TextColored(CurrentViewportLook().message, "%s", message);
     ImGui::PopTextWrapPos();

@@ -24,6 +24,7 @@
 #include "glass.h"
 #include "widgets.h"
 #include "game_asset_editor.h"
+#include "library_item_editor.h"
 #include "world_mesh_editors.h"
 
 namespace rexfabric::ui {
@@ -59,6 +60,7 @@ constexpr ImVec4 kModColor{0.45f, 0.62f, 1.0f, 1.0f};
 constexpr ImVec4 kMetadataColor{1.0f, 0.38f, 0.36f, 1.0f};
 constexpr ImVec4 kTranslationsColor{0.4f, 0.8f, 1.0f, 1.0f};
 constexpr ImVec4 kFolderColor{0.95f, 0.75f, 0.35f, 1.0f};
+constexpr ImVec4 kLibraryFolderColor{0.75f, 0.68f, 0.55f, 1.0f};
 constexpr ImVec4 kTypedClassColor{0.4f, 0.65f, 1.0f, 1.0f};
 constexpr ImVec4 kDataClassColor{0.35f, 0.85f, 0.75f, 1.0f};
 constexpr ImVec4 kEnumColor{0.6f, 0.88f, 0.38f, 1.0f};
@@ -136,6 +138,7 @@ ContentBrowserWindow::ContentBrowserWindow(MenuModel& model, std::function<void(
     return known && known->mod.empty() ? known : std::nullopt;
   };
   thumbnails_ = std::make_unique<Thumbnails>(model_, types_, [this](std::string_view path) { return AssetOf(path); });
+  library_thumbnails_ = std::make_unique<LibraryThumbnails>(model_);
   Refresh();
   Navigate(LastFolder());
 }
@@ -240,6 +243,8 @@ void ContentBrowserWindow::OnDraw(ImGuiIO& io) {
   widgets::SyncModifiers(io);
   model_.Poll();
   TakePicked();
+  // Library items a kind's view asked to open (an asset one names, one related to it).
+  for (const std::string& id : content::TakeLibraryOpens()) OpenEditor(id, TileKind::kLibraryItem);
   // What a save or a change asked for, now that the mods were read again.
   if (reload_) {
     reload_ = false;
@@ -252,6 +257,7 @@ void ContentBrowserWindow::OnDraw(ImGuiIO& io) {
     if (!navigate_after_refresh_.empty()) Navigate(std::exchange(navigate_after_refresh_, {}));
   }
   thumbnails_->Poll();
+  library_thumbnails_->Poll();
   full_editor::BeginFrame();
 
   ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.6f), ImGuiCond_FirstUseEver, ImVec2(0.5f, 0.5f));
@@ -339,7 +345,7 @@ void ContentBrowserWindow::DrawToolbar() {
   ImGui::SameLine();
   if (const float room = ImGui::GetContentRegionAvail().x; room > right) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + room - right);
   ImGui::SetNextItemWidth(font * kSearchWidth);
-  widgets::InputString("##search", search_, 0, folder_.empty() ? "Search every mod" : "Search here");
+  widgets::InputString("##search", search_, 0, folder_.empty() && !library_ ? "Search every mod" : "Search here");
   ImGui::SameLine();
   ImGui::SetNextItemWidth(font * kFilterWidth);
   if (ImGui::BeginCombo("##class_filter", class_filter_.empty() ? "Any class" : class_filter_.c_str(), ImGuiComboFlags_HeightLarge)) {
@@ -388,6 +394,27 @@ void ContentBrowserWindow::DrawBreadcrumb() {
     glass::Button("Game Tables");
     return;
   }
+  if (library_) {
+    const auto crumb = [](const std::string& label, const std::string& id) {
+      ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
+      ImGui::AlignTextToFramePadding();
+      ImGui::TextDisabled(">");
+      ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
+      return glass::Button((label + "##crumb_library" + id).c_str());
+    };
+    if (crumb(content::LibraryFolderName(), {})) NavigateLibrary({});
+    // A copy, as a click navigates while it's walked.
+    const std::string shown = library_folder_;
+    size_t start = 0;
+    while (!shown.empty() && start <= shown.size()) {
+      const size_t slash = shown.find('/', start);
+      const std::string path = shown.substr(0, slash);
+      if (crumb(shown.substr(start, slash == std::string::npos ? std::string::npos : slash - start), path)) NavigateLibrary(path);
+      if (slash == std::string::npos) break;
+      start = slash + 1;
+    }
+    return;
+  }
   if (folder_.empty()) return;
   std::string path;
   size_t start = 0;
@@ -411,10 +438,26 @@ void ContentBrowserWindow::DrawBreadcrumb() {
 // Left --------------------------------------------------------------------------------------------------
 
 void ContentBrowserWindow::DrawTree() {
-  if (ImGui::Selectable("All Mods", folder_.empty() && !game_tables_)) Navigate({});
+  if (ImGui::Selectable("All Mods", folder_.empty() && !game_tables_ && !library_)) Navigate({});
   if (!content::GameTablePaths().empty()) {
     if (ImGui::Selectable("Game Tables", game_tables_)) NavigateGameTables();
     ImGui::SetItemTooltip("The game's own tables, made from its data: read only");
+  }
+  if (content::HasLibrary()) {
+    const std::shared_ptr<const content::LibraryTree> tree = content::CurrentLibrary();
+    const content::LibraryFolder* top = tree->Folder({});
+    ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_OpenOnDoubleClick | ImGuiTreeNodeFlags_SpanAvailWidth;
+    if (library_ && library_folder_.empty()) flags |= ImGuiTreeNodeFlags_Selected;
+    if (!top || top->folders.empty()) flags |= ImGuiTreeNodeFlags_Leaf;
+    if (reveal_ && library_ && !library_folder_.empty()) ImGui::SetNextItemOpen(true);
+    const bool open = ImGui::TreeNodeEx("##library", flags, "%s", content::LibraryFolderName().c_str());
+    if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen()) NavigateLibrary({});
+    const std::string help = content::LibraryHelp();
+    ImGui::SetItemTooltip("%s", help.empty() ? "The game's own files: read only" : help.c_str());
+    if (open) {
+      DrawLibraryFolder(*tree, {});
+      ImGui::TreePop();
+    }
   }
   for (const ModInfo& mod : model_.mods().mods()) {
     const content::ModContent* found = ContentOf(mod.folder);
@@ -457,6 +500,25 @@ void ContentBrowserWindow::DrawTreeFolder(const std::string& folder) {
   }
 }
 
+void ContentBrowserWindow::DrawLibraryFolder(const content::LibraryTree& tree, const std::string& folder) {
+  const content::LibraryFolder* found = tree.Folder(folder);
+  if (!found) return;
+  for (const std::string& child : found->folders) {
+    const content::LibraryFolder* below = tree.Folder(child);
+    ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_OpenOnDoubleClick | ImGuiTreeNodeFlags_SpanAvailWidth;
+    if (library_ && Same(library_folder_, child)) flags |= ImGuiTreeNodeFlags_Selected;
+    if (!below || below->folders.empty()) flags |= ImGuiTreeNodeFlags_Leaf;
+    if (reveal_ && library_ && Within(library_folder_, child) && !Same(library_folder_, child)) ImGui::SetNextItemOpen(true);
+    const size_t slash = child.rfind('/');
+    const bool open = ImGui::TreeNodeEx(("library/" + child).c_str(), flags, "%s", slash == std::string::npos ? child.c_str() : child.c_str() + slash + 1);
+    if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen()) NavigateLibrary(child);
+    if (open) {
+      DrawLibraryFolder(tree, child);
+      ImGui::TreePop();
+    }
+  }
+}
+
 // Right -------------------------------------------------------------------------------------------------
 
 std::vector<ContentBrowserWindow::Tile> ContentBrowserWindow::Tiles() const {
@@ -489,6 +551,7 @@ std::vector<ContentBrowserWindow::Tile> ContentBrowserWindow::Tiles() const {
     for (const std::string& path : content::GameTablePaths()) tiles.push_back({TileKind::kGameTable, path, std::string(content::NameOf(path)), "Game table"});
     return tiles;
   }
+  if (library_) return LibraryTiles();
   // A search or a class filter finds assets anywhere below the folder shown.
   if (!search_.empty() || !class_filter_.empty()) {
     const std::string wanted = Lower(search_);
@@ -519,6 +582,43 @@ std::vector<ContentBrowserWindow::Tile> ContentBrowserWindow::Tiles() const {
   return tiles;
 }
 
+const std::vector<ContentBrowserWindow::Tile>& ContentBrowserWindow::LibraryTiles() const {
+  const std::shared_ptr<const content::LibraryTree> tree = content::CurrentLibrary();
+  LibraryView& view = library_view_;
+  if (view.made && view.revision == tree->revision && view.folder == library_folder_ && view.search == search_) return view.tiles;
+  view = {.revision = tree->revision, .folder = library_folder_, .search = search_, .made = true};
+  const auto add_item = [&tree, &view](size_t index, std::string sub) {
+    const content::LibraryItem& item = tree->items[index];
+    if (sub.empty()) {
+      const content::LibraryKindDecl* kind = content::FindLibraryKind(item.kind);
+      sub = !item.sub.empty() ? item.sub : kind ? kind->label : item.kind;
+    }
+    view.tiles.push_back({.kind = TileKind::kLibraryItem, .path = item.id, .label = content::LibraryLabel(item), .sub = std::move(sub), .type = item.kind});
+  };
+  // A search finds the items anywhere below the folder shown whose path or id has the text, each saying where it is.
+  // Thousands may match: the grid draws only the rows in view.
+  if (!search_.empty()) {
+    const std::string wanted = Lower(search_);
+    for (size_t i = 0; i < tree->items.size(); ++i) {
+      if (tree->lower_search[i].find(wanted) == std::string::npos || (!library_folder_.empty() && !Within(tree->items[i].path, library_folder_))) continue;
+      const std::string& path = tree->items[i].path;
+      const size_t slash = path.rfind('/');
+      add_item(i, slash == std::string::npos ? std::string() : path.substr(0, slash));
+    }
+    return view.tiles;
+  }
+  const content::LibraryFolder* folder = tree->Folder(library_folder_);
+  if (!folder) return view.tiles;
+  for (const std::string& child : folder->folders) {
+    const size_t slash = child.rfind('/');
+    const content::LibraryFolder* below = tree->Folder(child);
+    const size_t count = below ? below->folders.size() + below->items.size() : 0;
+    view.tiles.push_back({.kind = TileKind::kLibraryFolder, .path = child, .label = slash == std::string::npos ? child : child.substr(slash + 1), .sub = std::to_string(count) + (count == 1 ? " thing" : " things")});
+  }
+  for (const size_t index : folder->items) add_item(index, {});
+  return view.tiles;
+}
+
 bool ContentBrowserWindow::PassesFilter(const AssetInfo& asset) const {
   if (class_filter_.empty()) return true;
   const auto look = looks_.find(Lower(asset.path));
@@ -527,18 +627,33 @@ bool ContentBrowserWindow::PassesFilter(const AssetInfo& asset) const {
 }
 
 void ContentBrowserWindow::DrawGrid() {
-  const std::vector<Tile> tiles = Tiles();
+  // The library's are kept rather than made each frame, as one of its folders may hold thousands.
+  std::vector<Tile> made;
+  const std::vector<Tile>& tiles = library_ ? LibraryTiles() : (made = Tiles());
   const float font = ImGui::GetFontSize();
   const ImGuiStyle& style = ImGui::GetStyle();
   // The glyph, then the name on up to two lines and what it is on a third.
   const ImVec2 size(font * kTileWidth, font * kTileWidth * 0.6f + style.ItemSpacing.y + ImGui::GetTextLineHeightWithSpacing() * 3.0f + style.FramePadding.y * 2.0f);
-  const int columns = std::max(1, static_cast<int>((ImGui::GetContentRegionAvail().x + style.ItemSpacing.x) / (size.x + style.ItemSpacing.x)));
+  const size_t columns = static_cast<size_t>(std::max(1, static_cast<int>((ImGui::GetContentRegionAvail().x + style.ItemSpacing.x) / (size.x + style.ItemSpacing.x))));
 
-  if (folder_.empty() && model_.mods().mods().empty()) ImGui::TextDisabled("No mods yet. Add one to start.");
-  else if (tiles.empty()) ImGui::TextDisabled(search_.empty() && class_filter_.empty() ? "Nothing here yet. Right click, or use Add, to make something." : "Nothing matches.");
-  for (size_t i = 0; i < tiles.size(); ++i) {
-    if (i % static_cast<size_t>(columns) != 0) ImGui::SameLine();
-    DrawTile(tiles[i], size);
+  if (library_ && tiles.empty()) {
+    const std::string status = content::LibraryStatus();
+    ImGui::TextDisabled("%s", !status.empty() ? status.c_str() : search_.empty() ? "Nothing here." : "Nothing matches.");
+  } else if (folder_.empty() && model_.mods().mods().empty() && !game_tables_ && !library_) {
+    ImGui::TextDisabled("No mods yet. Add one to start.");
+  } else if (tiles.empty()) {
+    ImGui::TextDisabled(search_.empty() && class_filter_.empty() ? "Nothing here yet. Right click, or use Add, to make something." : "Nothing matches.");
+  }
+  // Only the rows in view are drawn.
+  ImGuiListClipper clipper;
+  clipper.Begin(static_cast<int>((tiles.size() + columns - 1) / columns), size.y + style.ItemSpacing.y);
+  while (clipper.Step()) {
+    for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
+      for (size_t i = static_cast<size_t>(row) * columns; i < std::min(tiles.size(), static_cast<size_t>(row + 1) * columns); ++i) {
+        if (i % columns != 0) ImGui::SameLine();
+        DrawTile(tiles[i], size);
+      }
+    }
   }
 
   // A right click on empty space makes something here.
@@ -549,7 +664,7 @@ void ContentBrowserWindow::DrawGrid() {
   if (ImGui::IsWindowFocused() && !ImGui::GetIO().WantTextInput && !selected_.empty()) {
     const auto chosen = std::find_if(tiles.begin(), tiles.end(), [this](const Tile& tile) { return tile.path == selected_ && tile.kind != TileKind::kMetadata; });
     if (chosen != tiles.end() && ImGui::IsKeyPressed(ImGuiKey_Enter, false)) Open(*chosen);
-    const bool deletable = chosen != tiles.end() && chosen->kind != TileKind::kMod && chosen->kind != TileKind::kGameTable && chosen->kind != TileKind::kTranslations;
+    const bool deletable = chosen != tiles.end() && chosen->kind != TileKind::kMod && chosen->kind != TileKind::kGameTable && chosen->kind != TileKind::kTranslations && chosen->kind != TileKind::kLibraryFolder && chosen->kind != TileKind::kLibraryItem;
     if (deletable && ImGui::IsKeyPressed(ImGuiKey_Delete, false)) AskFor(Ask::kDelete, chosen->path);
   }
 }
@@ -564,7 +679,7 @@ void ContentBrowserWindow::DrawTile(const Tile& tile, const ImVec2& size) {
   if (ImGui::IsItemClicked(ImGuiMouseButton_Left) || ImGui::IsItemClicked(ImGuiMouseButton_Right)) selected_ = tile.kind == TileKind::kMetadata ? std::string() : tile.path;
   if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) Open(tile);
 
-  const bool movable = tile.kind != TileKind::kMod && tile.kind != TileKind::kMetadata && tile.kind != TileKind::kTranslations && tile.kind != TileKind::kGameTable;
+  const bool movable = tile.kind != TileKind::kMod && tile.kind != TileKind::kMetadata && tile.kind != TileKind::kTranslations && tile.kind != TileKind::kGameTable && tile.kind != TileKind::kLibraryFolder && tile.kind != TileKind::kLibraryItem;
   if (movable && ImGui::BeginDragDropSource()) {
     ImGui::SetDragDropPayload(kAssetPayload, tile.path.data(), tile.path.size());
     ImGui::Text("Move %s", tile.path.c_str());
@@ -662,12 +777,29 @@ void ContentBrowserWindow::DrawGlyph(const Tile& tile, const ImVec2& min, float 
     draw->AddConvexPolyFilled(left, 4, Shade(color, 0.72f, alpha));
     draw->AddConvexPolyFilled(right, 4, Shade(color, 0.5f, alpha));
   };
+  // A card in a kind's colour, its label's first letter on it.
+  const auto card = [&](const ImVec4& color, const std::string& label) {
+    const float w = height * 0.56f;
+    const float h = height * 0.66f;
+    const ImVec2 at(center.x - w * 0.5f, center.y - h * 0.5f);
+    draw->AddRectFilled(at, ImVec2(at.x + w, at.y + h), Shade(color, 0.85f, alpha), w * 0.14f);
+    draw->AddRect(at, ImVec2(at.x + w, at.y + h), Shade(color, 1.2f, alpha), w * 0.14f, 0, 1.5f);
+    const char letter[2] = {label.empty() ? '?' : label.front(), 0};
+    const float font = h * 0.6f;
+    const ImVec2 extent = ImGui::GetFont()->CalcTextSizeA(font, FLT_MAX, 0.0f, letter);
+    draw->AddText(ImGui::GetFont(), font, ImVec2(center.x - extent.x * 0.5f, center.y - extent.y * 0.5f), Shade(color, 0.35f, alpha), letter);
+  };
 
   // A class's or a game asset's thumbnail in place of its icon, once it has one to show: asked for only while the tile
   // is scrolled into view, so only those are made.
-  if ((tile.kind == TileKind::kClass || tile.kind == TileKind::kGameAsset) && ImGui::IsRectVisible(min, ImVec2(min.x + size, min.y + height))) {
+  if ((tile.kind == TileKind::kClass || tile.kind == TileKind::kGameAsset || tile.kind == TileKind::kAvatarPatch) && ImGui::IsRectVisible(min, ImVec2(min.x + size, min.y + height))) {
     const float side = height * kThumbnailShare;
     if (thumbnails_->Draw(draw, tile.path, ImVec2(center.x - side * 0.5f, center.y - side * 0.5f), side, alpha)) return;
+  }
+  // A library item's picture, made by its kind, in place of its card.
+  if (tile.kind == TileKind::kLibraryItem && ImGui::IsRectVisible(min, ImVec2(min.x + size, min.y + height))) {
+    const float side = height * kThumbnailShare;
+    if (library_thumbnails_->Draw(draw, tile.path, tile.type, ImVec2(center.x - side * 0.5f, center.y - side * 0.5f), side, alpha)) return;
   }
 
   switch (tile.kind) {
@@ -847,18 +979,14 @@ void ContentBrowserWindow::DrawGlyph(const Tile& tile, const ImVec2& min, float 
       break;
     }
     case TileKind::kGameAsset: {
-      // A card in its type's colour, its label's first letter on it.
       const std::shared_ptr<const content::AssetType> type = content::FindAssetType(tile.type);
-      const ImVec4 color = type ? ImVec4(type->colour[0], type->colour[1], type->colour[2], 1.0f) : kOtherColor;
-      const float w = height * 0.56f;
-      const float h = height * 0.66f;
-      const ImVec2 at(center.x - w * 0.5f, center.y - h * 0.5f);
-      draw->AddRectFilled(at, ImVec2(at.x + w, at.y + h), Shade(color, 0.85f, alpha), w * 0.14f);
-      draw->AddRect(at, ImVec2(at.x + w, at.y + h), Shade(color, 1.2f, alpha), w * 0.14f, 0, 1.5f);
-      const char letter[2] = {type && !type->label.empty() ? type->label.front() : '?', 0};
-      const float font = h * 0.6f;
-      const ImVec2 extent = ImGui::GetFont()->CalcTextSizeA(font, FLT_MAX, 0.0f, letter);
-      draw->AddText(ImGui::GetFont(), font, ImVec2(center.x - extent.x * 0.5f, center.y - extent.y * 0.5f), Shade(color, 0.35f, alpha), letter);
+      card(type ? ImVec4(type->colour[0], type->colour[1], type->colour[2], 1.0f) : kOtherColor, type ? type->label : std::string());
+      break;
+    }
+    case TileKind::kLibraryFolder: folder(kLibraryFolderColor); break;
+    case TileKind::kLibraryItem: {
+      const content::LibraryKindDecl* kind = content::FindLibraryKind(tile.type);
+      card(kind ? ImVec4(kind->colour[0], kind->colour[1], kind->colour[2], 1.0f) : kOtherColor, kind ? kind->label : std::string());
       break;
     }
     case TileKind::kOther: sheet(kOtherColor, false); break;
@@ -867,7 +995,8 @@ void ContentBrowserWindow::DrawGlyph(const Tile& tile, const ImVec2& min, float 
 
 void ContentBrowserWindow::DrawTileMenu(const Tile& tile) {
   if (ImGui::MenuItem("Open")) Open(tile);
-  if (tile.kind == TileKind::kGameTable) {
+  if (tile.kind == TileKind::kLibraryFolder) return;
+  if (tile.kind == TileKind::kGameTable || tile.kind == TileKind::kLibraryItem) {
     if (ImGui::MenuItem("Copy Path")) ImGui::SetClipboardText(tile.path.c_str());
     return;
   }
@@ -897,6 +1026,12 @@ void ContentBrowserWindow::DrawFooter() {
   }
   if (game_tables_) {
     ImGui::TextDisabled("The game's own tables, made from its data. Mods read them as they read their own, and can't change them.");
+    return;
+  }
+  if (library_) {
+    const std::string status = content::LibraryStatus();
+    if (!status.empty()) ImGui::TextColored(widgets::kWarningColor, "%s", status.c_str());
+    else ImGui::TextDisabled("%zu of the game's own files, read only. %s", content::CurrentLibrary()->items.size(), library_folder_.c_str());
     return;
   }
   if (folder_.empty()) {
@@ -951,6 +1086,7 @@ void ContentBrowserWindow::OpenEditor(const std::string& path, TileKind kind) {
     case TileKind::kMesh: editor = OpenMeshEditor(*this, path); break;
     case TileKind::kWorld: editor = OpenWorldEditor(*this, path); break;
     case TileKind::kGameAsset: editor = OpenGameAssetEditor(*this, path); break;
+    case TileKind::kLibraryItem: editor = OpenLibraryItemEditor(*this, path); break;
     default: break;
   }
   if (!editor) {
@@ -988,7 +1124,9 @@ void ContentBrowserWindow::Open(const Tile& tile) {
     case TileKind::kMaterial:
     case TileKind::kMesh:
     case TileKind::kGameAsset:
+    case TileKind::kLibraryItem:
     case TileKind::kGameTable: OpenEditor(tile.path, tile.kind); break;
+    case TileKind::kLibraryFolder: NavigateLibrary(tile.path); break;
     case TileKind::kWorld: OpenWorld(tile.path); break;
     case TileKind::kOther: SetStatus("No editor opens this kind of asset yet", true); break;
   }
@@ -1043,9 +1181,16 @@ void ContentBrowserWindow::NavigateGameTables() {
   game_tables_ = true;
 }
 
+void ContentBrowserWindow::NavigateLibrary(std::string folder) {
+  Navigate({});
+  library_ = true;
+  library_folder_ = std::move(folder);
+}
+
 void ContentBrowserWindow::Navigate(std::string folder) {
   if (!folder.empty() && !ModOf(folder)) folder.clear();
   game_tables_ = false;
+  library_ = false;
   folder_ = std::move(folder);
   LastFolder() = folder_;
   selected_.clear();

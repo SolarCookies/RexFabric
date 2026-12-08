@@ -301,6 +301,8 @@ struct Transform {
 std::array<float, 16> MatrixOf(const Transform& transform);
 // A matrix of MatrixOf's layout as a transform, its axes' lengths as the scale.
 Transform TransformOf(const std::array<float, 16>& matrix);
+// Where something at `local` is in the world, when what it's on is at `parent`.
+Transform Compose(const Transform& parent, const Transform& local);
 
 
 // What the game makes in the world for an avatar of a mod's class (docs/content_and_classes.md, Avatars): a backing
@@ -335,6 +337,17 @@ bool DeclareBacking(BackingDecl decl);
 // can target, a kind of key its objects have ("tag": an object's tag's name), and says when an object with keys of
 // that kind enters the world and leaves it. Each loaded patch naming one of an object's keys gives it an avatar of its
 // own, of the target's game class, with the patch's components; those avatars go when the object does.
+// How a viewport's thumbnail is taken: the camera's yaw (0 in front, 90 from the side) and pitch in degrees, its zoom
+// (1 for the game's framing), and how long it plays first, in seconds.
+struct ViewportFraming {
+  double yaw = 25.0;
+  double pitch = 12.0;
+  double zoom = 1.0;
+  double seconds = 1.0;
+};
+
+struct AssetViewportScene;
+
 struct PatchTargetDecl {
   // What a patch's file names it by ("tag").
   std::string kind;
@@ -345,6 +358,17 @@ struct PatchTargetDecl {
   std::function<std::vector<std::string>()> keys;
   // Where the object is now, into `at`; false once it's gone from the world.
   std::function<bool(const Object& object, Transform& at)> where;
+  // Optional: what one of the objects a patch names looks like, for the patch editor's viewport, given the patch's keys
+  // as its editor has them (a pinata wearing the pattern a pattern patch names). The patch's components are shown on
+  // it as a class's are, movable there, and its parts (`AssetViewportScene::parts`) shown as an asset viewport shows
+  // them, without any patch's components. May throw to say why there's nothing to show. On the UI thread, whenever the
+  // keys change. Unset for no viewport.
+  std::function<AssetViewportScene(const std::vector<std::string>& keys)> preview;
+  // Optional: each patch's thumbnail in the content browser is a picture of its components on what this looks like for
+  // its keys as saved (unset: `preview`), framed so. Made again when the patch's file or that scene changes (so a scene
+  // whose values hold what it's made of, a pattern's fields, follows it). Unset for patches with the icon.
+  std::optional<ViewportFraming> thumbnail;
+  std::function<AssetViewportScene(const std::vector<std::string>& keys)> thumbnail_preview;
 };
 
 // Declares one. Before rexfabric::Start; false (logged) for a taken kind, an unknown class or a missing function.
@@ -355,7 +379,26 @@ std::vector<std::string> PatchTargetKinds();
 // on the next tick. Saying it again with other keys adopts it again as they say; with none, that kind's patches come
 // off it. An object has keys of each kind on their own: a pinata by its tag, and by the pattern it wears, keeps both
 // kinds' patches. Any thread.
-void ObjectEntered(std::string_view kind, const Object& object, std::vector<std::string> keys);
+//
+// With `values`, the object's own values for its patches' exposed properties (PatchExposedProperties), each JSON text by
+// its key ("MyMod/FirePatch/Fire/colour"), in place of the patch's: a pinata's palette's colour for its fire. Saying it
+// again with other values adopts it again.
+void ObjectEntered(std::string_view kind, const Object& object, std::vector<std::string> keys, std::map<std::string, std::string> values = {});
+
+// A property of a component of a loaded avatar patch marked Exposed in its editor: what else may set it for each object
+// the patch adopts (ObjectEntered's `values`).
+struct ExposedProperty {
+  std::string key;        // the patch, the component and the property: "MyMod/FirePatch/Fire/colour"
+  std::string patch;      // the patch's path
+  std::string component;  // the component's name
+  std::string name;       // the property's
+  ValueType type;
+  std::string value;      // its value in the patch (its type's default where the patch sets none), JSON text
+  std::string help;
+};
+// Every exposed property of the loaded patches of `kind` naming one of `keys`, the patches in load order, each one's
+// components in order. Any thread.
+std::vector<ExposedProperty> PatchExposedProperties(std::string_view kind, const std::vector<std::string>& keys);
 // It's leaving the world: its patches' avatars of every kind go at once, their components detached while the object can
 // still be read. On the thread avatars tick on; from any other thread they go on the next tick, as `where` finds it
 // gone.
@@ -618,6 +661,13 @@ struct GameAsset {
 struct PreviewLayer {
   std::string texture;            // a Texture asset ("MyMod/Icon"), empty for none
   std::filesystem::path file;     // an image file, when there's no texture
+  // A string's picture when there's no file, as a picker shows it (StringChoiceIcon): `icon_of` the string list or table
+  // ("TiP/Food"), `icon_value` the string. Drawn once the game has made it.
+  std::string icon_of;
+  std::string icon_value;
+  // Another asset's thumbnail as the content browser shows it (its path), when there's no file or string's picture: a
+  // variant's look on its pinata, a palette's. Drawn once it's made, square, in the middle of `rect`.
+  std::string thumbnail;
   // A filled outline when there's no picture: points as fractions of `rect`, from its top left, in order round it.
   std::vector<std::array<float, 2>> shape;
   std::array<float, 4> rect{0.0f, 0.0f, 1.0f, 1.0f};    // left, top, width and height, as fractions of the square
@@ -635,6 +685,11 @@ struct ViewportPart {
   Transform world;      // in the avatar's space
   AvatarValues values;  // each of its type's properties, as the class sets it
   bool own = false;     // the class's own, not inherited
+  // The part it's under, when it's under another (PatchViewportParts), and its own transform from there: a game whose
+  // stage places a part itself (a socket on a bone, which moves as the model is animated) places the parts under it
+  // from where it put it. Empty for a part on the avatar.
+  std::string parent;
+  Transform local;
   bool operator==(const ViewportPart&) const = default;
 };
 
@@ -661,6 +716,13 @@ struct AssetViewportDecl {
   std::function<AssetViewportScene(const std::string& path, const std::string& json)> build;
   // Whether Loop starts on.
   bool looping = true;
+  // What its thumbnail shows, when that differs from what its viewport shows (a pattern in its own greys, where its
+  // viewport shows it in a preview palette): built from the asset as saved. Unset for `build`'s scene.
+  std::function<AssetViewportScene(const std::string& path, const std::string& json)> thumbnail_build;
+  // How every asset's thumbnail is framed, in place of a framing kept in each asset: with one, the type has no
+  // Thumbnail field and its viewport no Capture Thumbnail, and each asset's thumbnail is made from its viewport so once
+  // it's saved. None: framed as each asset keeps it (Capture Thumbnail), or the default way.
+  std::optional<ViewportFraming> thumbnail;
 };
 
 // An event a game asset's own graph starts with (AssetTypeDecl::events).
@@ -998,6 +1060,15 @@ std::optional<uint64_t> TextureImageVersion(std::string_view path, std::string* 
 // The Avatar editor's viewport (docs/content_and_classes.md, The viewport): one avatar of the class being edited,
 // alone, drawn by the game and shown by the editor, which draws the components' gizmos over it. What's asked for: the
 // class as the editor has it now, saved or not, its components, and how the editor's camera looks at it.
+// How a viewport's stage is lit (the toolbar's lighting): as the game lights it, dimmer, or nearly dark, for seeing
+// what glows (an emissive pattern, a Light). The game decides what each looks like.
+enum class ViewportLighting : uint8_t { kGame, kDim, kDark };
+
+// What a viewport's stage stands on (the floor picker): nothing, the grid the editor draws, or a solid floor, which a
+// game may make part of its stage (lit, in front of what's below it). Either floor is a ground the game's particles may
+// hit, at the avatar's feet.
+enum class ViewportFloor : uint8_t { kNone, kGrid, kSolid };
+
 struct ViewportView {
   std::string class_path;
   std::string game_class;  // its nearest game class ("TiP/Signpost")
@@ -1013,6 +1084,15 @@ struct ViewportView {
   bool looping = true;     // what plays starts again once it's done; off, it plays once and stays done (Loop)
   uint32_t replays = 0;    // goes up each time the editor asks for everything to start again
   bool hold_framing = false;  // a component is being dragged: the framing stays as it is, so the camera keeps still
+  // Where what the camera goes round has been moved to from the game's framing (a middle mouse drag), in the avatar's
+  // space; the camera moves with it.
+  std::array<double, 3> pan{0.0, 0.0, 0.0};
+  ViewportLighting lighting = ViewportLighting::kGame;
+  ViewportFloor floor = ViewportFloor::kGrid;
+  // Whether the game's framing follows what it shows as it moves (a running pinata, an effect's particles). Off, it's
+  // framed once what it shows is there and then stays, until `refocus` goes up (Reset View).
+  bool auto_focus = true;
+  uint32_t refocus = 0;
   // A game asset type's viewport (AssetViewportDecl): the asset's path, `class_path` then empty, the backing the type's
   // and the values and parts its scene's. Empty for a class's viewport.
   std::string asset;
@@ -1030,6 +1110,9 @@ struct ViewportImage {
   std::array<float, 16> view{};
   std::array<float, 16> projection{};
   std::string message;  // what to show in its place while there's no image, as why
+  // How far the camera is from what it goes round, in the avatar's units, so a drag can move it by as much as the
+  // pointer moved; 0 when the game doesn't say.
+  float focus_distance = 0.0f;
   // How long what it shows has played since it last started (ViewportView::replays), in seconds, for the time readout
   // of a viewport with one (an asset's); none when the game doesn't say, and the editor counts it itself.
   std::optional<double> time;
@@ -1064,6 +1147,93 @@ struct ViewportRenderer {
 // Registers the game's viewport renderer, at any time, a later one replacing it. Until one is, the viewport says so and
 // shows the components over a plain background.
 void SetViewportRenderer(ViewportRenderer renderer);
+
+// The game library (docs/content_and_classes.md, The game library): the files the game ships, listed read only in the
+// content browser under a folder of their own ("Game Assets"), in folders a game makes from their names, each opening
+// in a read only editor of its kind. Not to be mixed up with game asset types, which are kinds of asset mods make.
+//
+// One item of the library.
+struct LibraryItem {
+  // Where it shows, below the library's folder, each folder a part ("Models/actor/animal/rabbitnew/default"). Unique
+  // among the items; a folder may share an item's path, as both show.
+  std::string path;
+  // A declared kind (LibraryKindDecl::kind), or one of none, which shows as a plain card with the view of none.
+  std::string kind;
+  // The game's own name for it ("aid_model_pinata_actor_animal_rabbitnew_default"): what Copy Path copies, what its
+  // kind's functions are given, and what mods name it by. Unique among the items.
+  std::string id;
+  // The tile's first line, the last part of the path when empty; and its second, the kind's label when empty.
+  std::string label;
+  std::string sub;
+};
+
+// A small picture of a library item for its tile (LibraryKindDecl::thumbnail): RGBA8, rows top first, tightly packed.
+struct LibraryPicture {
+  uint32_t width = 0;
+  uint32_t height = 0;
+  std::vector<uint8_t> rgba;
+};
+// The most a thumbnail is wide or tall: a bigger one is shown shrunk, but kept as it's given.
+inline constexpr uint32_t kLibraryThumbnailSide = 128;
+
+// A kind of library item: how its tiles look and what its editor shows.
+struct LibraryKindDecl {
+  std::string kind;   // what items name it by ("model")
+  std::string label;  // how the browser names it ("Model")
+  std::string help;
+  std::array<float, 3> colour{0.6f, 0.7f, 0.8f};  // its tiles' card, red, green and blue from 0 to 1
+  // The editor's body, given the item's id: drawn with ImGui, read only, below the header RexFabric draws (the item's
+  // label, id and kind, Copy Path), every frame it's open, on the UI thread. EditorImage shows a picture made in code.
+  // Unset for the header alone.
+  std::function<void(const std::string& id)> view;
+  // A live 3D viewport of the item, drawn by the game's viewport renderer beside the view, as a game asset type's is
+  // (AssetViewportDecl): its `build` is given the item's id and an empty JSON object, once, as the editor opens. None
+  // for no viewport.
+  std::optional<AssetViewportDecl> viewport;
+  // A picture of the item for its tile, in place of the kind's card, given its id: no more than kLibraryThumbnailSide
+  // on a side. Called on a thread of RexFabric's own, one item at a time, only for tiles scrolled into view, and kept
+  // a while once made; none for an item with no picture, which keeps the card. Unset for the card alone.
+  std::function<std::optional<LibraryPicture>(const std::string& id)> thumbnail;
+};
+
+struct GameLibraryDecl {
+  // Its folder at the top of the browser's tree, below Game Tables.
+  std::string folder = "Game Assets";
+  std::string help;
+  // Every item, as the library has them now: none while the game is still finding them. Any thread; called only when
+  // `revision` changes.
+  std::function<std::vector<LibraryItem>()> items;
+  // Changes whenever `items` would give something new. Any thread, every frame the browser is open.
+  std::function<uint64_t()> revision;
+  // What it's doing, for the browser's footer ("Indexing 12,000 of 49,257"), empty once it's idle. Any thread. Unset
+  // for nothing to say.
+  std::function<std::string()> status;
+};
+
+// Declares the game's library, once, and its kinds. Before rexfabric::Start; false (logged) for a second library, a
+// missing function, or a kind that's taken or has no name.
+bool DeclareGameLibrary(GameLibraryDecl decl);
+bool DeclareLibraryKind(LibraryKindDecl decl);
+
+// The components of every loaded avatar patch of `kind` naming one of `keys` (the patch keys, any case), as a viewport
+// shows them (ViewportView::parts): each where its patch puts it on the avatar it adopts, with its values and the part
+// it's under (ViewportPart::parent), each patch's trees in order, the patches in load order. Each is named by its patch
+// and its own name ("MyMod/FirePatch/Fire"). For an asset viewport showing what a patch puts on the thing it previews (a
+// pattern's components on its pinata). `values` are the exposed properties' values in place of the patches', as
+// ObjectEntered takes them. Any thread.
+std::vector<ViewportPart> PatchViewportParts(std::string_view kind, const std::vector<std::string>& keys, const std::map<std::string, std::string>& values = {});
+
+// Opens the library item with this id in its editor, as a double click on its tile does, from a kind's view (an asset
+// it names, one related to it). The content browser opens it on its next frame; nothing while it's closed. On the UI
+// thread.
+void OpenLibraryItem(std::string_view id);
+
+// What an open library item's viewport is built from besides its id: the JSON its kind's viewport `build` is given
+// ("{}" until a view sets another, and again once the editor closes). A view changes it to change what the viewport
+// shows (an animation picked to play on a model): `build` is called again with it on the editor's next frame and the
+// viewport starts over with the scene it gives. On the UI thread.
+void SetLibraryViewportValue(std::string_view id, std::string json);
+std::string LibraryViewportValue(std::string_view id);
 
 // Whether a name works as an asset or folder name: letters, digits and _, starting with a letter, at most 64. With
 // `why`, the reason it doesn't.

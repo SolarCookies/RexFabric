@@ -5,14 +5,19 @@
 #include <cstdio>
 #include <exception>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <mutex>
 #include <system_error>
 #include <utility>
+#include <variant>
+#include <type_traits>
+#include <string>
 
 #include <rex/platform/file.h>
 
 #include "../content/game_assets.h"
+#include "../content/patches.h"
 #include "../content/thumbnail_view.h"
 #include "../content/viewport.h"
 #include "../log.h"
@@ -43,6 +48,8 @@ constexpr uint64_t kUnusedFrames = 600;
 constexpr auto kPatience = std::chrono::seconds(30);
 // Goes into every hash, so a change to how the pictures are made remakes them all.
 constexpr uint64_t kCacheVersion = 1;
+// How many previews deep a preview's thumbnail layers are drawn (PreviewLayer::thumbnail).
+constexpr int kMostNestedPreviews = 3;
 
 constexpr const char* kFolder = "thumbnails";
 constexpr const char* kIndexFile = "index.json";
@@ -93,13 +100,36 @@ void ForEachString(const nlohmann::json& value, const std::function<void(const s
   }
 }
 
-// A picture `width` by `height` as large as fits the square, its shape kept, in its middle.
-void DrawFitted(ImDrawList* draw, ImTextureID id, uint32_t width, uint32_t height, const ImVec2& min, float side, float alpha) {
-  if (width == 0 || height == 0) return;
-  const float scale = side / static_cast<float>(std::max(width, height));
-  const ImVec2 half(static_cast<float>(width) * scale * 0.5f, static_cast<float>(height) * scale * 0.5f);
-  const ImVec2 centre(min.x + side * 0.5f, min.y + side * 0.5f);
-  draw->AddImageRounded(id, ImVec2(centre.x - half.x, centre.y - half.y), ImVec2(centre.x + half.x, centre.y + half.y), ImVec2(0, 0), ImVec2(1, 1), ImGui::GetColorU32(ImVec4(1, 1, 1, alpha)), 3.0f);
+// A scene's parts and values as one number (FNV-1a over their text), for a thumbnail made of it to be made again when
+// it changes.
+uint64_t SceneHash(const content::AssetViewportScene& scene) {
+  uint64_t hash = 14695981039346656037ull;
+  const auto add = [&hash](std::string_view text) {
+    for (const char c : text) {
+      hash ^= static_cast<unsigned char>(c);
+      hash *= 1099511628211ull;
+    }
+    hash ^= 0xFF;
+    hash *= 1099511628211ull;
+  };
+  const auto add_values = [&add](const content::AvatarValues& values) {
+    for (const auto& [name, value] : values) {
+      add(name);
+      std::visit([&add](const auto& held) {
+        using Held = std::decay_t<decltype(held)>;
+        if constexpr (std::is_same_v<Held, std::string>) add(held);
+        else if constexpr (std::is_same_v<Held, std::monostate>) add("none");
+        else add(std::to_string(held));
+      }, value);
+    }
+  };
+  add_values(scene.values);
+  for (const content::ViewportPart& part : scene.parts) {
+    add(part.name);
+    add(part.type);
+    add_values(part.values);
+  }
+  return hash;
 }
 
 // The camera a thumbnail is taken with: its framing's, or the viewport's default.
@@ -114,7 +144,19 @@ void Frame(content::ViewportView& view, const std::optional<content::ThumbnailVi
 
 }  // namespace
 
-void DrawPreviewLayers(ImDrawList* draw, MenuModel& model, const std::vector<content::PreviewLayer>& layers, const ImVec2& at, float side, float alpha) {
+void DrawFitted(ImDrawList* draw, ImTextureID id, uint32_t width, uint32_t height, const ImVec2& min, float side, float alpha) {
+  if (width == 0 || height == 0) return;
+  const float scale = side / static_cast<float>(std::max(width, height));
+  const ImVec2 half(static_cast<float>(width) * scale * 0.5f, static_cast<float>(height) * scale * 0.5f);
+  const ImVec2 centre(min.x + side * 0.5f, min.y + side * 0.5f);
+  draw->AddImageRounded(id, ImVec2(centre.x - half.x, centre.y - half.y), ImVec2(centre.x + half.x, centre.y + half.y), ImVec2(0, 0), ImVec2(1, 1), ImGui::GetColorU32(ImVec4(1, 1, 1, alpha)), 3.0f);
+}
+
+void DrawPreviewLayers(ImDrawList* draw, MenuModel& model, const std::vector<content::PreviewLayer>& layers, const ImVec2& at, float side, float alpha, Thumbnails* thumbnails) {
+  // A thumbnail drawn inside a preview may be a preview naming thumbnails too: only so deep, so one naming itself ends.
+  static thread_local int depth = 0;
+  if (depth >= kMostNestedPreviews) return;
+  ++depth;
   for (const content::PreviewLayer& layer : layers) {
     const ImVec2 min(at.x + layer.rect[0] * side, at.y + layer.rect[1] * side);
     const ImVec2 extent(layer.rect[2] * side, layer.rect[3] * side);
@@ -127,8 +169,18 @@ void DrawPreviewLayers(ImDrawList* draw, MenuModel& model, const std::vector<con
       const ModInfo* mod = model.mods().Find(content::ModOf(layer.texture));
       file = mod ? content::TextureImageFile(content::AssetFile(*mod, layer.texture)) : std::filesystem::path();
     }
-    const MenuModel::Picture picture = file.empty() ? MenuModel::Picture{} : model.AssetPicture(file);
-    if (picture.id != ImTextureID_Invalid && picture.width && picture.height) {
+    MenuModel::Picture picture = file.empty() ? MenuModel::Picture{} : model.AssetPicture(file);
+    // Or a string's picture, as its picker shows it.
+    if (picture.id == ImTextureID_Invalid && !layer.icon_of.empty()) {
+      const content::ChoiceIcon icon = content::StringChoiceIcon(layer.icon_of, layer.icon_value);
+      if (icon.kind == content::ChoiceIcon::Kind::kPicture && icon.rgba && icon.width && icon.height) {
+        picture = {.id = model.CodePicture("preview-icon:" + layer.icon_of + ":" + layer.icon_value, icon.version, icon.width, icon.height, *icon.rgba), .width = icon.width, .height = icon.height};
+      }
+    }
+    if (picture.id == ImTextureID_Invalid && !layer.thumbnail.empty() && thumbnails) {
+      const float square = std::min(extent.x, extent.y);
+      thumbnails->Draw(draw, layer.thumbnail, ImVec2(min.x + (extent.x - square) * 0.5f, min.y + (extent.y - square) * 0.5f), square, alpha * layer.colour[3]);
+    } else if (picture.id != ImTextureID_Invalid && picture.width && picture.height) {
       // As large as fits its part of the square, its shape kept, centred.
       const float scale = std::min(extent.x / static_cast<float>(picture.width), extent.y / static_cast<float>(picture.height));
       const ImVec2 fitted = layer.stretch ? extent : ImVec2(static_cast<float>(picture.width) * scale, static_cast<float>(picture.height) * scale);
@@ -141,6 +193,7 @@ void DrawPreviewLayers(ImDrawList* draw, MenuModel& model, const std::vector<con
     }
     if (clipped) draw->PopClipRect();
   }
+  --depth;
 }
 
 Thumbnails::Thumbnails(MenuModel& model, const content::TypeLookup& types, FindAsset find) : model_(model), types_(types), find_(std::move(find)), root_(rex::platform::GetExecutableFolder() / kFolder) {}
@@ -185,7 +238,7 @@ bool Thumbnails::Draw(ImDrawList* draw, const std::string& path, const ImVec2& m
       DrawFitted(draw, picture.id, picture.width, picture.height, min, side, alpha);
       return true;
     }
-    case Source::kPreview: DrawPreviewLayers(draw, model_, entry.layers, min, side, alpha); return true;
+    case Source::kPreview: DrawPreviewLayers(draw, model_, entry.layers, min, side, alpha, this); return true;
     case Source::kRendered: {
       if (entry.texture_hash != entry.hash && entry.looked_for != entry.hash) LoadCached(entry);
       const bool wanted = entry.texture_hash != entry.hash && entry.failed != entry.hash;
@@ -230,6 +283,7 @@ void Thumbnails::Resolve(Entry& entry) {
   if (!info) return;
   if (info->kind == AssetKind::kClass) ResolveClass(entry, *info);
   else if (info->kind == AssetKind::kGame) ResolveGameAsset(entry, *info);
+  else if (info->kind == AssetKind::kAvatarPatch) ResolvePatch(entry, *info);
 }
 
 void Thumbnails::ResolveClass(Entry& entry, const AssetInfo& info) {
@@ -289,20 +343,50 @@ void Thumbnails::ResolveGameAsset(Entry& entry, const AssetInfo& info) {
   }
   if (!type.viewport) return;
   content::AssetViewportScene scene;
-  if (type.viewport->build) {
+  // Its thumbnail's own scene where it has one, else its viewport's.
+  const auto& build = type.viewport->thumbnail_build ? type.viewport->thumbnail_build : type.viewport->build;
+  if (build) {
     try {
-      scene = type.viewport->build(info.path, fitted.dump());
+      scene = build(info.path, fitted.dump());
     } catch (const std::exception&) {
       // What it can't show, its editor says; its tile keeps the icon.
       return;
     }
   }
-  const std::optional<content::ThumbnailView> framing = content::ReadThumbnailView(file->json);
+  // The type's own framing when it has one, else the asset's.
+  const std::optional<content::ViewportFraming>& fixed = type.viewport->thumbnail;
+  const std::optional<content::ThumbnailView> framing = fixed ? std::optional<content::ThumbnailView>(content::ThumbnailView{.yaw = fixed->yaw, .pitch = fixed->pitch, .zoom = fixed->zoom, .time = fixed->seconds}) : content::ReadThumbnailView(file->json);
   entry.view = {.backing = type.viewport->backing, .values = std::move(scene.values), .parts = std::move(scene.parts), .asset = info.path};
   Frame(entry.view, framing);
   entry.view.looping = type.viewport->looping;
   entry.seconds = framing && framing->time ? *framing->time : kAssetSeconds;
-  entry.hash = HashOf({info.file});
+  // The type's framing is part of its look: a new one makes every thumbnail again.
+  entry.hash = HashOf({info.file}) ^ (fixed ? std::hash<double>{}(fixed->yaw * 7.0 + fixed->pitch * 13.0 + fixed->zoom * 17.0 + fixed->seconds * 19.0) : 0);
+  entry.source = Source::kRendered;
+}
+
+void Thumbnails::ResolvePatch(Entry& entry, const AssetInfo& info) {
+  const std::optional<content::AvatarPatchAsset> patch = content::ReadAvatarPatchAsset(info.file, nullptr);
+  if (!patch) return;
+  const std::optional<content::PatchTargetView> target = content::FindPatchTarget(patch->target);
+  if (!target || !target->thumbnail) return;
+  const auto& look = target->thumbnail_preview ? target->thumbnail_preview : target->preview;
+  if (!look) return;
+  content::AssetViewportScene scene;
+  try {
+    scene = look(patch->keys);
+  } catch (const std::exception&) {
+    // What it can't show, its editor says; its tile keeps the icon.
+    return;
+  }
+  const uint64_t scene_hash = SceneHash(scene);
+  // Its components on the target's look, as its editor's viewport puts them.
+  for (content::ViewportPart& part : ViewportParts({}, patch->components)) scene.parts.push_back(std::move(part));
+  const content::ViewportFraming& framing = *target->thumbnail;
+  entry.view = {.values = std::move(scene.values), .parts = std::move(scene.parts), .asset = info.path};
+  Frame(entry.view, content::ThumbnailView{.yaw = framing.yaw, .pitch = framing.pitch, .zoom = framing.zoom, .time = framing.seconds});
+  entry.seconds = framing.seconds;
+  entry.hash = HashOf({info.file}) ^ scene_hash ^ std::hash<double>{}(framing.yaw * 7.0 + framing.pitch * 13.0 + framing.zoom * 17.0 + framing.seconds * 19.0);
   entry.source = Source::kRendered;
 }
 

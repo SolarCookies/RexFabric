@@ -153,7 +153,9 @@ bool DeclareAssetType(AssetTypeDecl decl) {
     type->fields.push_back(std::move(field));
   }
   const auto has_field = [&type](std::string_view name) { return std::any_of(type->fields.begin(), type->fields.end(), [name](const AssetField& field) { return Same(field.name(), name); }); };
-  if (!has_field(kThumbnailField)) type->fields.push_back(ThumbnailField());
+  // A type whose thumbnails are always framed its own way (AssetViewportDecl::thumbnail) takes no picture in their place.
+  const bool framed = type->viewport && type->viewport->thumbnail;
+  if (!has_field(kThumbnailField) && !framed) type->fields.push_back(ThumbnailField());
   for (const std::string& name : type->create_with) {
     if (!has_field(name)) return fail("it's created with " + name + ", which isn't one of its fields");
   }

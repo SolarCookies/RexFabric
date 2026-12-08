@@ -46,27 +46,8 @@ std::string Lower(std::string_view text) {
 
 bool Same(std::string_view a, std::string_view b) { return Lower(a) == Lower(b); }
 
-// The editor whose fields are being drawn: its model, which makes its pictures (content::EditorImage), and the types
-// and choices its asset's mod may name, which its values are edited with (content::EditValue). Null outside one. The UI
-// thread's alone.
-struct DrawingEditor {
-  MenuModel* model = nullptr;
-  const content::TypeLookup* types = nullptr;
-  const TypeChoices* choices = nullptr;
-};
+// The editor drawing now (EditorDrawing), its members null outside one. The UI thread's alone.
 DrawingEditor g_drawing;
-
-// Sets g_drawing while it's in scope.
-class Drawing {
- public:
-  Drawing(MenuModel& model, const content::TypeLookup& types, const TypeChoices& choices) : before_(std::exchange(g_drawing, {.model = &model, .types = &types, .choices = &choices})) {}
-  ~Drawing() { g_drawing = before_; }
-  Drawing(const Drawing&) = delete;
-  Drawing& operator=(const Drawing&) = delete;
-
- private:
-  DrawingEditor before_;
-};
 
 // The asset with each field's value under the field's own name (files may write it in another case), and each field
 // shown and missing at its default.
@@ -173,6 +154,11 @@ class GameAssetEditor final : public DocumentEditor<AssetDocument> {
     BuildScene(decl);
     if (!scene_problem_.empty()) ImGui::TextColored(widgets::kWarningColor, "%s", scene_problem_.c_str());
     content::ViewportView view{.backing = decl.backing, .values = scene_.values, .parts = scene_.parts, .asset = path_};
+    // A type whose thumbnails are always framed its own way has no Capture Thumbnail.
+    if (decl.thumbnail) {
+      viewport_->Draw(ImGui::GetContentRegionAvail(), std::move(view), no_components_, no_components_, selected_);
+      return;
+    }
     // Its thumbnail framing, kept beside its fields; written back only when the toolbar changed it.
     const std::optional<content::ThumbnailView> stored = content::ReadThumbnailView(document_.asset);
     std::optional<content::ThumbnailView> thumbnail = stored;
@@ -204,7 +190,7 @@ class GameAssetEditor final : public DocumentEditor<AssetDocument> {
     // Pictures made in code (content::EditorImage) and values edited (content::EditValue) for the fields' pickers and
     // widgets too, not only the type's own editor.
     const TypeChoices choices = host_.Choices(content::ModOf(path_));
-    const Drawing drawing(host_.model(), host_.Types(), choices);
+    const EditorDrawing drawing(host_.model(), host_.Types(), choices);
     if (!HasGraph() && type_->preview) DrawPreview(std::min(ImGui::GetContentRegionAvail().x, ImGui::GetFontSize() * kPreviewSize));
     const std::vector<const AssetField*> before = content::ShownFields(*type_, document_.asset);
     bool changed = false;
@@ -278,7 +264,7 @@ class GameAssetEditor final : public DocumentEditor<AssetDocument> {
     const ImU32 top = ImGui::ColorConvertFloat4ToU32(look.background_top);
     const ImU32 bottom = ImGui::ColorConvertFloat4ToU32(look.background_bottom);
     draw->AddRectFilledMultiColor(at, end, top, top, bottom, bottom);
-    DrawPreviewLayers(draw, host_.model(), type_->preview(content::FittedValues(host_.Types(), *type_, document_.asset).dump()), at, size);
+    DrawPreviewLayers(draw, host_.model(), type_->preview(content::FittedValues(host_.Types(), *type_, document_.asset).dump()), at, size, 1.0f, host_.thumbnails());
   }
 
   // After an edit: each field now shown as another of the type's fields than before starts at that field's default, and
@@ -386,6 +372,10 @@ class GameAssetEditor final : public DocumentEditor<AssetDocument> {
 };
 
 }  // namespace
+
+EditorDrawing::EditorDrawing(MenuModel& model, const content::TypeLookup& types, const TypeChoices& choices) : before_(std::exchange(g_drawing, {.model = &model, .types = &types, .choices = &choices})) {}
+
+EditorDrawing::~EditorDrawing() { g_drawing = before_; }
 
 std::unique_ptr<AssetEditor> OpenGameAssetEditor(EditorHost& host, const std::string& path) {
   const ModInfo* mod = host.model().mods().Find(content::ModOf(path));

@@ -1,10 +1,9 @@
 // The content browser (docs/content_and_classes.md, The content browser): every mod's content, browsed as folders of
 // assets, and the editors its assets open in.
 //
-// The tree on the left has the game's tables, read only, then every mod, a mod that's off dimmed, with the folders of
-// its content folder below it; the grid on the right shows what the folder picked holds, as tiles. A mod's root
-// starts with its metadata, in red. A
-// double click opens a folder, or an asset in its editor (asset_editors.h); a right click offers what can be done
+// The tree on the left has the game's tables and the game's library (content/game_library.h), both read only, then
+// every mod, a mod that's off dimmed, with the folders of its content folder below it; the grid on the right shows what
+// the folder picked holds, as tiles. A mod's root starts with its metadata, in red. A double click opens a folder, or an asset in its editor (asset_editors.h); a right click offers what can be done
 // with it; dragging a tile onto a folder, in the grid, the tree or the path above, moves it there. Search and the class
 // filter list the assets below the folder shown (every mod's, from the top) whose name matches and that are of the
 // class. A class's or a game asset's tile shows its thumbnail (thumbnails.h) in place of its icon once it has one.
@@ -27,7 +26,9 @@
 #include <rex/ui/ui_system.h>
 
 #include "../content/assets.h"
+#include "../content/game_library.h"
 #include "asset_editors.h"
+#include "library_thumbnails.h"
 #include "menu_model.h"
 #include "thumbnails.h"
 
@@ -52,14 +53,14 @@ class ContentBrowserWindow : public rex::ui::DialogBase, public EditorHost {
   Thumbnails* thumbnails() override { return thumbnails_.get(); }
 
  private:
-  enum class TileKind { kMod, kMetadata, kTranslations, kFolder, kClass, kEnum, kStruct, kTable, kLanguage, kTexture, kMapEdit, kMaterial, kMesh, kWorld, kAvatarPatch, kGameAsset, kGameTable, kOther };
+  enum class TileKind { kMod, kMetadata, kTranslations, kFolder, kClass, kEnum, kStruct, kTable, kLanguage, kTexture, kMapEdit, kMaterial, kMesh, kWorld, kAvatarPatch, kGameAsset, kGameTable, kLibraryFolder, kLibraryItem, kOther };
   struct Tile {
     TileKind kind = TileKind::kOther;
     std::string path;
     std::string label;
     std::string sub;
     bool dim = false;
-    std::string type;  // a game asset's type
+    std::string type;  // a game asset's type, a library item's kind
   };
   // What the window asks for in a popup.
   enum class Ask { kNone, kNewMod, kNewFolder, kNewClass, kNewEnum, kNewStruct, kNewTable, kNewLanguage, kNewMapEdit, kNewMaterial, kNewWorld, kNewAvatarPatch, kNewGameAsset, kImportImage, kImportMesh, kRename, kDelete };
@@ -80,6 +81,8 @@ class ContentBrowserWindow : public rex::ui::DialogBase, public EditorHost {
   void DrawBreadcrumb();
   void DrawTree();
   void DrawTreeFolder(const std::string& folder);
+  // The library's folders directly in `folder`, as tree nodes.
+  void DrawLibraryFolder(const content::LibraryTree& tree, const std::string& folder);
   void DrawGrid();
   void DrawTile(const Tile& tile, const ImVec2& size);
   void DrawGlyph(const Tile& tile, const ImVec2& min, float size);
@@ -92,6 +95,9 @@ class ContentBrowserWindow : public rex::ui::DialogBase, public EditorHost {
   void AcceptMove(const std::string& folder);
 
   std::vector<Tile> Tiles() const;
+  // The library's tiles for the folder shown, or for the search below it: made again only when one of those or the
+  // library changes, as a folder of it may hold thousands.
+  const std::vector<Tile>& LibraryTiles() const;
   bool PassesFilter(const content::AssetInfo& asset) const;
   const content::ModContent* ContentOf(std::string_view mod) const;
   // An asset as the content was last read; null for none.
@@ -101,6 +107,8 @@ class ContentBrowserWindow : public rex::ui::DialogBase, public EditorHost {
   void Navigate(std::string folder);
   // Shows the game's tables, which are no mod's.
   void NavigateGameTables();
+  // Shows a folder of the game's library, empty for its top.
+  void NavigateLibrary(std::string folder);
   void Open(const Tile& tile);
   void OpenEditor(const std::string& path, TileKind kind);
   // A world opened: in full editor mode, as the one world being edited, the game asked to go there.
@@ -166,12 +174,24 @@ class ContentBrowserWindow : public rex::ui::DialogBase, public EditorHost {
   content::TypeLookup types_;
   // What the tiles of classes and game assets show in place of their icons.
   std::unique_ptr<Thumbnails> thumbnails_;
+  // What the game library's tiles show in place of their kind's card.
+  std::unique_ptr<LibraryThumbnails> library_thumbnails_;
   bool refresh_ = false;
   bool reload_ = false;
   std::string navigate_after_refresh_;
 
   std::string folder_;  // empty: every mod
   bool game_tables_ = false;  // the game's tables shown instead
+  bool library_ = false;      // a folder of the game's library shown instead
+  std::string library_folder_;
+  struct LibraryView {
+    uint64_t revision = 0;
+    std::string folder;
+    std::string search;
+    bool made = false;
+    std::vector<Tile> tiles;
+  };
+  mutable LibraryView library_view_;
   std::string selected_;
   bool reveal_ = true;  // the tree opens down to the folder shown
   std::string search_;

@@ -74,6 +74,11 @@ std::optional<Component> ReadComponent(const nlohmann::json& entry, std::string*
   std::optional<std::vector<Component>> children = ReadComponents(entry.value("children", nlohmann::json::array()), why);
   if (!children) return std::nullopt;
   component.children = std::move(*children);
+  if (const auto exposed = entry.find("exposed"); exposed != entry.end() && exposed->is_array()) {
+    for (const nlohmann::json& name : *exposed) {
+      if (name.is_string()) component.exposed.push_back(name.get<std::string>());
+    }
+  }
   return component;
 }
 
@@ -324,6 +329,7 @@ nlohmann::ordered_json WriteComponents(const std::vector<Component>& components)
     if (nlohmann::ordered_json transform = WriteTransform(component.transform); !transform.empty()) entry["transform"] = std::move(transform);
     if (!component.properties.empty()) entry["properties"] = nlohmann::ordered_json::parse(component.properties.dump());
     if (!component.children.empty()) entry["children"] = WriteComponents(component.children);
+    if (!component.exposed.empty()) entry["exposed"] = component.exposed;
     list.push_back(std::move(entry));
   }
   return list;

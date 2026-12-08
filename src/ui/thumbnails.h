@@ -41,9 +41,15 @@
 
 namespace rexfabric::ui {
 
+class Thumbnails;
+
 // A preview's layers (content::PreviewLayer) drawn into the square at `min`, `side` wide, bottom first, each picture
 // read through `model`, every colour's alpha times `alpha`.
-void DrawPreviewLayers(ImDrawList* draw, MenuModel& model, const std::vector<content::PreviewLayer>& layers, const ImVec2& min, float side, float alpha = 1.0f);
+// A layer naming another asset's thumbnail (PreviewLayer::thumbnail) is drawn through `thumbnails`, none for none.
+void DrawPreviewLayers(ImDrawList* draw, MenuModel& model, const std::vector<content::PreviewLayer>& layers, const ImVec2& min, float side, float alpha = 1.0f, Thumbnails* thumbnails = nullptr);
+// A picture `width` by `height` drawn as large as fits the square at `min`, `side` wide, its shape kept, in its
+// middle, every colour's alpha times `alpha`.
+void DrawFitted(ImDrawList* draw, ImTextureID id, uint32_t width, uint32_t height, const ImVec2& min, float side, float alpha = 1.0f);
 
 class Thumbnails {
  public:
@@ -110,6 +116,8 @@ class Thumbnails {
   void Resolve(Entry& entry);
   void ResolveClass(Entry& entry, const content::AssetInfo& info);
   void ResolveGameAsset(Entry& entry, const content::AssetInfo& info);
+  // An avatar patch's, when its target makes them (PatchTargetDecl::thumbnail): its components on the target's look.
+  void ResolvePatch(Entry& entry, const content::AssetInfo& info);
   // The Texture asset a picture value names, as its picture file; empty for none.
   std::filesystem::path PictureFile(const nlohmann::json& value) const;
   // The hash of everything making a rendered thumbnail's look: these files, and the pictures of the Texture assets

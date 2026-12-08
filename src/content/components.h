@@ -32,6 +32,9 @@ struct Component {
   Transform transform;
   nlohmann::json properties = nlohmann::json::object();  // only the ones the class sets; the rest are their defaults
   std::vector<Component> children;
+  // An avatar patch's: the properties something else may set for each object the patch adopts, by name (Exposed in its
+  // editor; Trouble in Paradise's palettes set them for the pinatas wearing them).
+  std::vector<std::string> exposed;
 
   bool operator==(const Component&) const = default;
 };

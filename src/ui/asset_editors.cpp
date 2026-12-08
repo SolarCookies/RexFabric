@@ -185,6 +185,8 @@ class ComponentTree {
     return paths;
   }
   std::string& selected() { return selected_; }
+  // Each property gets an Exposed checkbox, left of its Reset (Component::exposed): an avatar patch's tree.
+  void SetExposable(bool exposable) { exposable_ = exposable; }
 
  private:
   RowAction DrawOne(content::Component& component, size_t index, size_t count, const content::TypeLookup& types, const TypeChoices& choices);
@@ -192,6 +194,7 @@ class ComponentTree {
   std::function<bool(const std::string&)> taken_;
   Chain chain_;
   std::string selected_;
+  bool exposable_ = false;
 };
 
 void ComponentTree::Draw(std::vector<content::Component>& components, const content::TypeLookup& types, const TypeChoices& choices) {
@@ -244,9 +247,10 @@ RowAction ComponentTree::DrawOne(content::Component& component, size_t index, si
     ImGui::EndTable();
   }
   // Its type's properties, each with a reset to the type's default once the class sets it.
-  if (type && !type->properties.empty() && ImGui::BeginTable("##properties", 3, ImGuiTableFlags_SizingFixedFit)) {
+  if (type && !type->properties.empty() && ImGui::BeginTable("##properties", exposable_ ? 4 : 3, ImGuiTableFlags_SizingFixedFit)) {
     ImGui::TableSetupColumn("##name", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * kNameColumn);
     ImGui::TableSetupColumn("##value", ImGuiTableColumnFlags_WidthStretch);
+    if (exposable_) ImGui::TableSetupColumn("##exposed", ImGuiTableColumnFlags_WidthFixed);
     ImGui::TableSetupColumn("##reset", ImGuiTableColumnFlags_WidthFixed);
     for (const Property& property : type->properties) {
       ImGui::PushID(property.name.c_str());
@@ -260,6 +264,16 @@ RowAction ComponentTree::DrawOne(content::Component& component, size_t index, si
       ImGui::SetItemTooltip("%s%s%s", property.help.c_str(), property.help.empty() ? "" : "\n", content::Describe(property.type).c_str());
       ImGui::TableNextColumn();
       if (ValueField("##value", property.type, value, types, choices)) component.properties[key.empty() ? property.name : key] = value;
+      if (exposable_) {
+        ImGui::TableNextColumn();
+        const auto held = std::find_if(component.exposed.begin(), component.exposed.end(), [&property](const std::string& name) { return Same(name, property.name); });
+        bool exposed = held != component.exposed.end();
+        if (ImGui::Checkbox("##exposed", &exposed)) {
+          if (exposed) component.exposed.push_back(property.name);
+          else component.exposed.erase(held);
+        }
+        ImGui::SetItemTooltip("Exposed: what the patch adopts may have its own value for it, set elsewhere for each object (a pattern patch's: each palette of the pattern sets it under its colours). Unexposed, every object has the patch's");
+      }
       ImGui::TableNextColumn();
       ImGui::BeginDisabled(key.empty());
       if (glass::SmallButton("Reset")) component.properties.erase(key);
@@ -1666,18 +1680,28 @@ const content::AvatarPatchAsset* g_editing_patch = nullptr;
 // picked from the target's, and the components it puts on each, as a class's components are edited.
 class AvatarPatchEditor final : public DocumentEditor<content::AvatarPatchAsset> {
  public:
-  AvatarPatchEditor(EditorHost& host, std::string path, content::AvatarPatchAsset asset) : DocumentEditor(host, std::move(path), std::move(asset)) { Resolve(); }
+  AvatarPatchEditor(EditorHost& host, std::string path, content::AvatarPatchAsset asset) : DocumentEditor(host, std::move(path), std::move(asset)) {
+    Resolve();
+    components_.SetExposable(true);
+  }
 
   bool Save() override;
-  void ContentChanged() override { Resolve(); }
+  void ContentChanged() override {
+    Resolve();
+    scene_keys_.reset();
+  }
 
  protected:
   std::string Title() const override { return std::string(content::NameOf(path_)) + " (avatar patch)"; }
+  float WidthFactor() const override { return target_ && target_->preview ? kAvatarEditorWidth : 1.0f; }
   void DrawContents() override;
 
  private:
   // The target as the game declared it, kept while the patch names it.
   void Resolve();
+  void DrawBody();
+  // The target's preview of what the patch names (PatchTargetDecl::preview), its components on it as they're edited.
+  void DrawViewport();
   void DrawPatch();
   void DrawKeys();
   bool NameTaken(const std::string& name) const;
@@ -1688,6 +1712,13 @@ class AvatarPatchEditor final : public DocumentEditor<content::AvatarPatchAsset>
   TypeChoices choices_;
   std::string filter_;
   ComponentTree components_{[this](const std::string& name) { return NameTaken(name); }};
+  // The viewport, and the scene the target gave for the keys it was built from, with why there's none.
+  std::unique_ptr<AvatarViewport> viewport_;
+  content::AssetViewportScene scene_;
+  std::optional<std::vector<std::string>> scene_keys_;
+  std::string scene_problem_;
+  std::vector<content::Component> no_components_;
+  std::string selected_;
 };
 
 bool AvatarPatchEditor::Save() {
@@ -1714,6 +1745,45 @@ void AvatarPatchEditor::DrawContents() {
   if (!Same(resolved_target_, document_.target)) Resolve();
   DrawToolbar(CanUndo(), CanRedo());
   DrawProblems(Problems());
+  if (target_ && target_->preview) {
+    // The viewport on the left, the patch beside it, as an avatar class's editor is laid out.
+    if (ImGui::BeginTable("##patch_editor", 2, ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV, ImGui::GetContentRegionAvail())) {
+      const float width = ImGui::GetContentRegionAvail().x;
+      ImGui::TableSetupColumn("##viewport", ImGuiTableColumnFlags_WidthFixed, std::max(width * kViewportShare, ImGui::GetFontSize() * kViewportMinWidth));
+      ImGui::TableSetupColumn("##body", ImGuiTableColumnFlags_WidthStretch);
+      ImGui::TableNextRow();
+      ImGui::TableNextColumn();
+      DrawViewport();
+      ImGui::TableNextColumn();
+      DrawBody();
+      ImGui::EndTable();
+    }
+  } else {
+    DrawBody();
+  }
+  Remember();
+}
+
+void AvatarPatchEditor::DrawViewport() {
+  if (!viewport_) viewport_ = std::make_unique<AvatarViewport>(ViewportControls{.gizmos = true, .playback = true});
+  // Built again when the keys change: what the patch names is what it's shown on.
+  if (scene_keys_ != document_.keys) {
+    scene_keys_ = document_.keys;
+    scene_ = {};
+    scene_problem_.clear();
+    try {
+      scene_ = target_->preview(document_.keys);
+    } catch (const std::exception& error) {
+      scene_problem_ = error.what();
+    }
+    viewport_->Restart();
+  }
+  if (!scene_problem_.empty()) ImGui::TextColored(widgets::kWarningColor, "%s", scene_problem_.c_str());
+  content::ViewportView view{.values = scene_.values, .parts = scene_.parts, .asset = path_};
+  viewport_->Draw(ImGui::GetContentRegionAvail(), std::move(view), no_components_, document_.components, selected_);
+}
+
+void AvatarPatchEditor::DrawBody() {
   ImGui::BeginChild("##body");
   DrawPatch();
   DrawKeys();
@@ -1727,7 +1797,6 @@ void AvatarPatchEditor::DrawContents() {
   if (glass::Button("Add Component", glass::kCreate)) components_.Add(document_.components);
   ImGui::SetItemTooltip("A component of each object it adopts; Add Child puts one on another component");
   ImGui::EndChild();
-  Remember();
 }
 
 void AvatarPatchEditor::DrawPatch() {
@@ -2267,7 +2336,8 @@ bool AssetEditor::Draw() {
     const float wide = WidthFactor();
     const ImVec2 size(std::min(std::clamp(display.x * kEditorScreenWidth * wide, font * kEditorMinWidth, font * kEditorMaxWidth * wide), display.x), std::max(display.y * kEditorScreenHeight, font * kEditorMinHeight));
     const ImVec2 at = host_.EditorPosition(size);
-    ImGui::SetNextWindowPos(ImVec2(at.x + step, at.y + step), ImGuiCond_FirstUseEver);
+    // Stepped off the last one, but never past the screen's edge, where its close button would be out of reach.
+    ImGui::SetNextWindowPos(ImVec2(std::clamp(at.x + step, 0.0f, std::max(0.0f, display.x - size.x)), std::clamp(at.y + step, 0.0f, std::max(0.0f, display.y - size.y))), ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowSize(size, ImGuiCond_FirstUseEver);
     placed_ = true;
   }

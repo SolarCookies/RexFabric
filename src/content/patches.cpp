@@ -50,6 +50,7 @@ struct Seen {
   Object object;
   std::string kind;
   std::vector<std::string> keys;  // lower case
+  std::map<std::string, std::string> values;  // its own values for exposed properties, by lower case key, JSON text
   std::vector<uint32_t> avatars;
   // Its patches have adopted it since it was last said or the patches were loaded.
   bool adopted = false;
@@ -115,6 +116,35 @@ bool HasTarget(std::string_view kind) {
   return FindTarget(registry, kind) != nullptr;
 }
 
+// An exposed property's key: its patch, its component and its own name.
+std::string ExposedKey(std::string_view patch, std::string_view component, std::string_view property) { return std::string(patch) + "/" + std::string(component) + "/" + std::string(property); }
+
+// A patch's components with an object's own values for their exposed properties in place of the patch's.
+std::vector<Component> WithValues(const std::string& patch, std::vector<Component> components, const std::map<std::string, std::string>& values) {
+  if (values.empty()) return components;
+  for (Component& component : components) {
+    for (const std::string& name : component.exposed) {
+      const auto found = values.find(Lower(ExposedKey(patch, component.name, name)));
+      if (found == values.end()) continue;
+      nlohmann::json value = nlohmann::json::parse(found->second, nullptr, false);
+      if (value.is_discarded()) continue;
+      std::string key = name;
+      for (const auto& [held, ignored] : component.properties.items()) {
+        if (Lower(held) == Lower(name)) key = held;
+      }
+      component.properties[key] = std::move(value);
+    }
+    component.children = WithValues(patch, std::move(component.children), values);
+  }
+  return components;
+}
+
+std::map<std::string, std::string> LowerKeys(const std::map<std::string, std::string>& values) {
+  std::map<std::string, std::string> lower;
+  for (const auto& [key, value] : values) lower[Lower(key)] = value;
+  return lower;
+}
+
 bool Names(const Patch& patch, const Seen& seen) {
   return Lower(patch.kind) == Lower(seen.kind) && std::any_of(seen.keys.begin(), seen.keys.end(), [&patch](const std::string& key) { return std::find(patch.keys.begin(), patch.keys.end(), key) != patch.keys.end(); });
 }
@@ -171,20 +201,21 @@ std::optional<PatchTargetView> FindPatchTarget(std::string_view kind) {
     target = FindTarget(registry, kind);
   }
   if (!target) return std::nullopt;
-  return PatchTargetView{.kind = target->decl.kind, .help = target->decl.help, .for_class = target->decl.for_class, .keys = target->decl.keys()};
+  return PatchTargetView{.kind = target->decl.kind, .help = target->decl.help, .for_class = target->decl.for_class, .keys = target->decl.keys(), .preview = target->decl.preview, .thumbnail = target->decl.thumbnail, .thumbnail_preview = target->decl.thumbnail_preview};
 }
 
-void ObjectEntered(std::string_view kind, const Object& object, std::vector<std::string> keys) {
+void ObjectEntered(std::string_view kind, const Object& object, std::vector<std::string> keys, std::map<std::string, std::string> values) {
   if (!object) return;
   Registry& registry = Get();
   std::lock_guard lock(registry.mutex);
   if (!FindTarget(registry, kind)) return;
   keys = LowerAll(keys);
+  values = LowerKeys(values);
   const SeenKey key{object.address, Lower(kind)};
   const auto found = registry.seen.find(key);
   if (found != registry.seen.end()) {
     Seen& seen = found->second;
-    if (seen.object == object && seen.keys == keys) return;
+    if (seen.object == object && seen.keys == keys && seen.values == values) return;
     registry.releasing.insert(registry.releasing.end(), seen.avatars.begin(), seen.avatars.end());
   }
   // No keys of the kind: it's no longer seen as one, and its patches of the kind come off.
@@ -192,7 +223,7 @@ void ObjectEntered(std::string_view kind, const Object& object, std::vector<std:
     if (found != registry.seen.end()) registry.seen.erase(found);
     return;
   }
-  registry.seen[key] = Seen{.object = object, .kind = std::string(kind), .keys = std::move(keys), .said = registry.next_said++};
+  registry.seen[key] = Seen{.object = object, .kind = std::string(kind), .keys = std::move(keys), .values = std::move(values), .said = registry.next_said++};
 }
 
 void ObjectLeft(const Object& object) {
@@ -239,6 +270,80 @@ void LoadPatches(const std::vector<ModInfo>& mods) {
   registry.reload = true;
 }
 
+namespace {
+
+// A patch's components as viewport parts: each placed from the one it's under, named by the patch and its own name.
+void AddParts(const std::string& patch, const std::vector<Component>& components, const ViewportPart* parent, std::vector<ViewportPart>& parts) {
+  for (const Component& component : components) {
+    const std::shared_ptr<const ComponentType> type = FindComponentType(component.type);
+    // A component without a place of its own is where the one above it is.
+    const bool has_place = !type || type->transform;
+    const Transform from = parent ? parent->world : Transform{};
+    ViewportPart part{.name = patch + "/" + component.name, .type = component.type, .world = has_place ? Compose(from, component.transform) : from, .parent = parent ? parent->name : std::string(), .local = has_place ? component.transform : Transform{}};
+    if (type) part.values = ComponentValues(*type, component);
+    parts.push_back(std::move(part));
+    const ViewportPart placed = parts.back();
+    AddParts(patch, component.children, &placed, parts);
+  }
+}
+
+}  // namespace
+
+std::vector<ViewportPart> PatchViewportParts(std::string_view kind, const std::vector<std::string>& keys, const std::map<std::string, std::string>& values) {
+  const std::vector<std::string> wanted = LowerAll(keys);
+  std::vector<Patch> patches;
+  {
+    Registry& registry = Get();
+    std::lock_guard lock(registry.mutex);
+    for (const Patch& patch : registry.patches) {
+      const bool names = Lower(patch.kind) == Lower(kind) && std::any_of(wanted.begin(), wanted.end(), [&patch](const std::string& key) { return std::find(patch.keys.begin(), patch.keys.end(), key) != patch.keys.end(); });
+      if (names) patches.push_back(patch);
+    }
+  }
+  std::vector<ViewportPart> parts;
+  const std::map<std::string, std::string> lower = LowerKeys(values);
+  for (const Patch& patch : patches) AddParts(patch.path, WithValues(patch.path, patch.components, lower), nullptr, parts);
+  return parts;
+}
+
+namespace {
+
+// Each exposed property of a patch's components, their children's after them.
+void AddExposed(const std::string& patch, const std::vector<Component>& components, std::vector<ExposedProperty>& out) {
+  for (const Component& component : components) {
+    const std::shared_ptr<const ComponentType> type = FindComponentType(component.type);
+    for (const std::string& name : component.exposed) {
+      if (!type) continue;
+      const auto property = std::find_if(type->properties.begin(), type->properties.end(), [&name](const Property& held) { return Lower(held.name) == Lower(name); });
+      if (property == type->properties.end()) continue;
+      nlohmann::json value = property->value;
+      for (const auto& [held, set] : component.properties.items()) {
+        if (Lower(held) == Lower(name)) value = set;
+      }
+      out.push_back({.key = ExposedKey(patch, component.name, property->name), .patch = patch, .component = component.name, .name = property->name, .type = property->type, .value = value.dump(), .help = property->help});
+    }
+    AddExposed(patch, component.children, out);
+  }
+}
+
+}  // namespace
+
+std::vector<ExposedProperty> PatchExposedProperties(std::string_view kind, const std::vector<std::string>& keys) {
+  const std::vector<std::string> wanted = LowerAll(keys);
+  std::vector<Patch> patches;
+  {
+    Registry& registry = Get();
+    std::lock_guard lock(registry.mutex);
+    for (const Patch& patch : registry.patches) {
+      const bool names = Lower(patch.kind) == Lower(kind) && std::any_of(wanted.begin(), wanted.end(), [&patch](const std::string& key) { return std::find(patch.keys.begin(), patch.keys.end(), key) != patch.keys.end(); });
+      if (names) patches.push_back(patch);
+    }
+  }
+  std::vector<ExposedProperty> exposed;
+  for (const Patch& patch : patches) AddExposed(patch.path, patch.components, exposed);
+  return exposed;
+}
+
 void TickPatches() {
   std::vector<uint32_t> releasing;
   std::vector<Adoption> adoptions;
@@ -261,7 +366,7 @@ void TickPatches() {
       const std::shared_ptr<const Target> target = FindTarget(registry, seen.kind);
       if (!target) continue;
       for (const Patch& patch : registry.patches) {
-        if (Names(patch, seen)) adoptions.push_back({.seen = key, .said = seen.said, .patch = patch.path, .for_class = target->decl.for_class, .backing = target->backing, .components = patch.components});
+        if (Names(patch, seen)) adoptions.push_back({.seen = key, .said = seen.said, .patch = patch.path, .for_class = target->decl.for_class, .backing = target->backing, .components = WithValues(patch.path, patch.components, seen.values)});
       }
     }
   }
