@@ -137,6 +137,10 @@ struct StructDecl {
 // (logged) for a bad name, a taken path or a field of a type that isn't there.
 bool DeclareStruct(StructDecl decl);
 
+// RexFabric's own struct of a colour in linear light, the sRGB curve undone (r, g, b and a, each 0 to 1 for a colour in
+// range), which the node editor's colour nodes give and take (Math/Colour). Declared by rexfabric::Start.
+inline constexpr std::string_view kLinearColourStruct = "RexFabric/LinearColour";
+
 // A language the game's texts come in: its code, as its files name it ("french"), and its name as the player reads it.
 struct LanguageDecl {
   std::string code;
@@ -399,6 +403,13 @@ struct ExposedProperty {
 // Every exposed property of the loaded patches of `kind` naming one of `keys`, the patches in load order, each one's
 // components in order. Any thread.
 std::vector<ExposedProperty> PatchExposedProperties(std::string_view kind, const std::vector<std::string>& keys);
+// Sets an exposed property on the components the patches of `kind` put on one object, on that object alone and as it
+// is now (the component's apply shows it, or it's attached again): a value that changes while it's adopted (a palette's
+// graph fading a fire's colour). `key` is the property's ("MyMod/FirePatch/Fire/colour"), or without the patch
+// ("Fire/colour") for the first of its patches with that component. `value` is JSON text, or plain text for a string
+// ("#FF4020"). False, with `why`, for an object no such patch has adopted, a component it doesn't have, a property that
+// isn't exposed or a value that doesn't fit. On the thread avatars tick on.
+bool SetExposedValue(std::string_view kind, const Object& object, std::string_view key, std::string_view value, std::string* why = nullptr);
 // It's leaving the world: its patches' avatars of every kind go at once, their components detached while the object can
 // still be read. On the thread avatars tick on; from any other thread they go on the next tick, as `where` finds it
 // gone.

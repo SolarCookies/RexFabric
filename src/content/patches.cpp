@@ -52,6 +52,7 @@ struct Seen {
   std::vector<std::string> keys;  // lower case
   std::map<std::string, std::string> values;  // its own values for exposed properties, by lower case key, JSON text
   std::vector<uint32_t> avatars;
+  std::vector<std::string> patches;  // the patch each of `avatars` is, by its path
   // Its patches have adopted it since it was last said or the patches were loaded.
   bool adopted = false;
   // Goes up each time it's said again, so an adoption that started before is known to be stale.
@@ -344,6 +345,57 @@ std::vector<ExposedProperty> PatchExposedProperties(std::string_view kind, const
   return exposed;
 }
 
+namespace {
+
+// The component of a patch's components named so, any case, among their children too; null for none.
+const Component* FindComponent(const std::vector<Component>& components, std::string_view name) {
+  for (const Component& component : components) {
+    if (Lower(component.name) == Lower(name)) return &component;
+    if (const Component* below = FindComponent(component.children, name)) return below;
+  }
+  return nullptr;
+}
+
+}  // namespace
+
+bool SetExposedValue(std::string_view kind, const Object& object, std::string_view key, std::string_view value, std::string* why) {
+  const auto fail = [why](std::string reason) {
+    if (why) *why = std::move(reason);
+    return false;
+  };
+  // The key's parts: the patch (none for any), the component and the property, its last two.
+  const size_t last = key.rfind('/');
+  const size_t before = last == std::string_view::npos || last == 0 ? std::string_view::npos : key.rfind('/', last - 1);
+  if (last == std::string_view::npos) return fail("\"" + std::string(key) + "\" isn't a component and a property (\"Fire/colour\")");
+  const std::string property(key.substr(last + 1));
+  const std::string component(before == std::string_view::npos ? key.substr(0, last) : key.substr(before + 1, last - before - 1));
+  const std::string patch(before == std::string_view::npos ? std::string_view() : key.substr(0, before));
+  // The object's avatars of that kind's patches, with the patches they are.
+  std::vector<std::pair<uint32_t, Patch>> adopted;
+  {
+    Registry& registry = Get();
+    std::lock_guard lock(registry.mutex);
+    const auto found = registry.seen.find({object.address, Lower(kind)});
+    if (found == registry.seen.end()) return fail("no " + std::string(kind) + " patch has it");
+    const Seen& seen = found->second;
+    for (size_t i = 0; i < seen.avatars.size() && i < seen.patches.size(); ++i) {
+      if (!patch.empty() && Lower(seen.patches[i]) != Lower(patch)) continue;
+      const auto held = std::find_if(registry.patches.begin(), registry.patches.end(), [&seen, i](const Patch& loaded) { return Lower(loaded.path) == Lower(seen.patches[i]); });
+      if (held != registry.patches.end()) adopted.emplace_back(seen.avatars[i], *held);
+    }
+  }
+  nlohmann::json parsed = nlohmann::json::parse(value, nullptr, false);
+  if (parsed.is_discarded()) parsed = std::string(value);
+  for (const auto& [avatar, held] : adopted) {
+    const Component* found = FindComponent(held.components, component);
+    if (!found) continue;
+    const bool exposed = std::any_of(found->exposed.begin(), found->exposed.end(), [&property](const std::string& name) { return Lower(name) == Lower(property); });
+    if (!exposed) return fail(component + "'s " + property + " isn't exposed in " + held.path);
+    return SetComponentValue(avatar, found->name, property, parsed, why);
+  }
+  return fail("none of its " + std::string(kind) + " patches has a component " + component);
+}
+
 void TickPatches() {
   std::vector<uint32_t> releasing;
   std::vector<Adoption> adoptions;
@@ -354,6 +406,7 @@ void TickPatches() {
       for (auto& [address, seen] : registry.seen) {
         releasing.insert(releasing.end(), seen.avatars.begin(), seen.avatars.end());
         seen.avatars.clear();
+        seen.patches.clear();
         seen.adopted = false;
       }
       registry.reload = false;
@@ -386,6 +439,7 @@ void TickPatches() {
       const auto found = registry.seen.find(adoption.seen);
       if (found != registry.seen.end() && found->second.said == adoption.said) {
         found->second.avatars.push_back(id);
+        found->second.patches.push_back(adoption.patch);
         kept = true;
       }
     }

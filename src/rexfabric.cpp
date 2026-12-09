@@ -224,12 +224,22 @@ bool RenameMod(std::string_view from, std::string_view to, std::string* error) {
   return true;
 }
 
+// RexFabric's own structs, which its nodes give and take, declared as a game's are before the mods' content loads.
+void DeclareOwnStructs() {
+  using content::PropertyType;
+  const auto channel = [](const char* name, const char* help) { return content::PropertyDecl{.name = name, .type = {.type = PropertyType::kFloat}, .value = 1.0, .help = help}; };
+  content::DeclareStruct({.path = std::string(content::kLinearColourStruct),
+                          .help = "A colour in linear light (the sRGB curve undone), as lighting and blending want it: each channel 0 to 1 for a colour in range. The node editor's colour nodes (Math/Colour) turn it into \"#RRGGBB\" and back, and into hue, saturation and value",
+                          .fields = {channel("r", "Red"), channel("g", "Green"), channel("b", "Blue"), channel("a", "Alpha: how opaque, 1 for fully")}});
+}
+
 void Start() {
   State& state = Get();
   if (state.started) return;
   state.started = true;
   state.config.mods_dir = ModsDir();
   Hooks::Get().Init();
+  DeclareOwnStructs();
 
   ModList list(state.config.mods_dir);
   list.Scan();

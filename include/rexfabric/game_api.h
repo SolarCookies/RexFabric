@@ -323,7 +323,9 @@ class Namespace {
   // top-level category of its add menu ("Parts"). The longest matching prefix wins; the rest go under Game.
   Namespace& Category(std::string prefix, std::string title);
   // The node editor's pins for a function's parameters or an event's values, in order: "id", or "part:Part" for an
-  // address as one of the namespace's types ("->Vehicle" types a result). A named event has that many values, not three.
+  // address as one of the namespace's types ("->Vehicle" types a result). A plain value an event fires, which would
+  // otherwise be an Any pin, takes "seconds:float", "count:int", "name:string" or "on:bool". A named event has that many
+  // values, not three.
   Namespace& Args(std::string name, std::vector<std::string> names);
   // A list of (label, value) a text argument typed with its name in Args ("flag:crates.Flag") is picked from in the
   // node editor, instead of being typed in. An argument typed with an enum is picked from its values the same way.

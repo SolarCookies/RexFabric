@@ -94,14 +94,26 @@ PinType FieldPinType(const FieldType& type) {
 
 // A declaration's arguments as the game named them (Namespace::Args), each with the full name of the game type it
 // carries ("part:Part": an address as a Part), or none; "->Vehicle" types the result the same way. An argument of
-// one of the game's enums ("effect:fx.Effect") or Choices lists ("flag:crates.Flag") is picked from it instead.
+// one of the game's enums ("effect:fx.Effect") or Choices lists ("flag:crates.Flag") is picked from it instead. A plain
+// value may be typed too ("seconds:float", "count:int", "name:string", "on:bool"), for an event whose values would
+// otherwise be Any.
 struct NamedArgs {
   std::vector<std::pair<std::string, std::string>> args;
   std::vector<ChoiceSource> choices;  // per argument
   std::vector<bool> optional;  // per argument: a typed one ending in '?' may be left unlinked
   std::vector<std::string> enums;  // per argument: the game enum it's a value of ("tip.Weather"), or empty
+  std::vector<PinKind> plain;  // per argument: the plain value type it's named with, kAny for none
   std::string result;
 };
+
+// A plain value type an argument may be named with ("float"), kAny for none.
+PinKind PlainKind(std::string_view type) {
+  if (type == "float") return PinKind::kFloat;
+  if (type == "int") return PinKind::kInt;
+  if (type == "string") return PinKind::kString;
+  if (type == "bool") return PinKind::kBool;
+  return PinKind::kAny;
+}
 
 // Argument `index` is an object that may be left unlinked.
 bool ArgOptional(const NamedArgs* named, size_t index) { return named && index < named->optional.size() && named->optional[index]; }
@@ -136,6 +148,8 @@ const NamedArgs* NamedArgsOf(const NamespaceDef& space, const std::string& name)
     const bool optional = type.ends_with('?');
     if (optional) type.pop_back();
     named.optional.push_back(optional);
+    named.plain.push_back(PlainKind(type));
+    if (named.plain.back() != PinKind::kAny) type.clear();
     named.args.emplace_back(entry.substr(0, colon), type.empty() ? std::string() : typed(type));
     ChoiceSource& choices = named.choices.emplace_back();
     const std::string full = space.name + "." + type;
@@ -175,6 +189,8 @@ Pin ArgPin(const NamedArgs* named, size_t index, const PinType& plain) {
     return pin;
   }
   if (plain.kind == PinKind::kAny && named && index < named->enums.size() && !named->enums[index].empty()) return ValuePin(ArgName(named, index), {PinKind::kEnum, named->enums[index]});
+  // A value the game would give as anything, typed by its name ("seconds:float").
+  if (plain.kind == PinKind::kAny && named && index < named->plain.size() && named->plain[index] != PinKind::kAny) return ValuePin(ArgName(named, index), {named->plain[index]});
   Pin pin = ValuePin(ArgName(named, index), plain);
   if (named && index < named->choices.size() && !named->choices[index].empty() && (plain.kind == PinKind::kInt || plain.kind == PinKind::kString)) {
     pin.choices = &named->choices[index];
@@ -191,8 +207,8 @@ std::vector<Pin> ArgPins(const FunctionDef& function, size_t first, const NamedA
   return pins;
 }
 
-// `callee(args)`, wrapped as its game type's object when the result is typed.
-std::string CallText(Emitter& emit, const std::string& callee, const FunctionDef& function, size_t first, const NamedArgs* named = nullptr) {
+// A function's arguments from `first`, as Lua, each separated from the last by a comma.
+std::string ArgsText(Emitter& emit, const FunctionDef& function, size_t first, const NamedArgs* named = nullptr) {
   std::string args;
   for (size_t i = first; i < function.params.size(); ++i) {
     const std::string name = ArgName(named, i - first);
@@ -200,7 +216,23 @@ std::string CallText(Emitter& emit, const std::string& callee, const FunctionDef
     const bool none = ArgOptional(named, i - first) && !emit.Linked(name);
     args += (i > first ? ", " : "") + (none ? std::string(function.params[i] == ValueType::kInt ? "0" : "nil") : emit.Input(name));
   }
-  std::string call = callee + "(" + args + ")";
+  return args;
+}
+
+// A method called on a Target that's missing (nil, a pin given nothing) or gone does nothing and gives nothing, as a
+// blueprint's call on None does, rather than stopping the graph with an error every time it runs.
+constexpr std::string_view kMethodHelper = "local function rf_method(target, name, ...)\n  if target == nil or target.valid == false then return nil end\n  return target[name](target, ...)\nend";
+
+// `Target:name(args)` through rf_method.
+std::string MethodCallText(Emitter& emit, const std::string& name, const FunctionDef& function) {
+  emit.Helper("rf_method", kMethodHelper);
+  const std::string args = ArgsText(emit, function, 1);
+  return "rf_method(" + emit.Input("Target") + ", \"" + name + "\"" + (args.empty() ? std::string() : ", " + args) + ")";
+}
+
+// `callee(args)`, wrapped as its game type's object when the result is typed.
+std::string CallText(Emitter& emit, const std::string& callee, const FunctionDef& function, size_t first, const NamedArgs* named = nullptr) {
+  std::string call = callee + "(" + ArgsText(emit, function, first, named) + ")";
   if (named && !named->result.empty()) call = LuaPath(named->result) + "(" + call + ")";
   return call;
 }
@@ -326,7 +358,7 @@ void AddType(Library& library, const std::string& category, const std::string& s
     if (function.pure && function.result != ValueType::kNone) {
       std::vector<Pin> inputs = {ObjectPin("Target", type.name())};
       for (Pin& pin : ArgPins(function, 1)) inputs.push_back(std::move(pin));
-      SetUpPureCall(method, std::move(inputs), ValuePin("Result", ValuePinType(function.result)), [&function, name = name](Emitter& emit) { return CallText(emit, emit.Input("Target") + ":" + name, function, 1); });
+      SetUpPureCall(method, std::move(inputs), ValuePin("Result", ValuePinType(function.result)), [&function, name = name](Emitter& emit) { return MethodCallText(emit, name, function); });
       library.Add(std::move(method));
       continue;
     }
@@ -334,7 +366,10 @@ void AddType(Library& library, const std::string& category, const std::string& s
     for (Pin& pin : ArgPins(function, 1)) method.pins.inputs.push_back(std::move(pin));
     method.pins.outputs = {ExecPin(kExecOut)};
     if (function.result != ValueType::kNone) method.pins.outputs.push_back(ValuePin("Result", ValuePinType(function.result)));
-    method.emit = [&function, name = name](Emitter& emit) { EmitCall(emit, emit.Input("Target") + ":" + name, function, 1); };
+    method.emit = [&function, name = name](Emitter& emit) {
+      const std::string call = MethodCallText(emit, name, function);
+      emit.Line(function.result != ValueType::kNone && emit.Linked("Result") ? emit.Output("Result") + " = " + call : call);
+    };
     library.Add(std::move(method));
   }
 }

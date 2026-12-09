@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include <rexfabric/content.h>
 #include <rexfabric/game_api.h>
 
 #include "lua_compiler.h"
@@ -921,6 +922,91 @@ void AddMath(Library& library) {
   library.Add(Keyed(Unary("bits.not", "Bitwise Not", bits, "Every bit of Value flipped.", integer, integer, "~"), "~"));
 }
 
+// Colours: "#RRGGBB" text as a game keeps colours, a linear colour (kLinearColourStruct: its channels from 0 to 1 in
+// linear light, the sRGB curve undone, as lighting and blending want them) and hue, saturation and value.
+constexpr std::string_view kSrgbHelpers = R"lua(local function rf_to_linear(c)
+  if c <= 0.04045 then return c / 12.92 end
+  return ((c + 0.055) / 1.055) ^ 2.4
+end
+local function rf_to_srgb(c)
+  c = math.max(0, math.min(1, c))
+  if c <= 0.0031308 then return c * 12.92 end
+  return 1.055 * c ^ (1 / 2.4) - 0.055
+end)lua";
+constexpr std::string_view kHexToLinear = R"lua(local function rf_hex_to_linear(hex)
+  if type(hex) ~= "string" then return {r = 0, g = 0, b = 0, a = 1} end
+  local digits, alpha = hex:match("^#?(%x%x%x%x%x%x)(%x?%x?)$")
+  if not digits then return {r = 0, g = 0, b = 0, a = 1} end
+  local function channel(text, i) return tonumber(text:sub(i, i + 1), 16) / 255 end
+  return {r = rf_to_linear(channel(digits, 1)), g = rf_to_linear(channel(digits, 3)), b = rf_to_linear(channel(digits, 5)), a = #alpha == 2 and channel(alpha, 1) or 1}
+end)lua";
+constexpr std::string_view kLinearToHex = R"lua(local function rf_linear_to_hex(c)
+  c = c or {}
+  local function byte(v) return math.floor(rf_to_srgb(v or 0) * 255 + 0.5) end
+  return string.format("#%02X%02X%02X", byte(c.r), byte(c.g), byte(c.b))
+end)lua";
+constexpr std::string_view kLinearToHsv = R"lua(local function rf_linear_to_hsv(c)
+  c = c or {}
+  local r, g, b = c.r or 0, c.g or 0, c.b or 0
+  local high, low = math.max(r, g, b), math.min(r, g, b)
+  local range = high - low
+  local h = 0
+  if range > 0 then
+    if high == r then h = ((g - b) / range) % 6
+    elseif high == g then h = (b - r) / range + 2
+    else h = (r - g) / range + 4 end
+  end
+  return {h = h * 60, s = high > 0 and range / high or 0, v = high}
+end)lua";
+constexpr std::string_view kHsvToLinear = R"lua(local function rf_hsv_to_linear(h, s, v, a)
+  h = ((h or 0) % 360) / 60
+  s = math.max(0, math.min(1, s or 0))
+  v = math.max(0, v or 0)
+  local c = v * s
+  local x = c * (1 - math.abs(h % 2 - 1))
+  local m = v - c
+  local r, g, b
+  if h < 1 then r, g, b = c, x, 0
+  elseif h < 2 then r, g, b = x, c, 0
+  elseif h < 3 then r, g, b = 0, c, x
+  elseif h < 4 then r, g, b = 0, x, c
+  elseif h < 5 then r, g, b = x, 0, c
+  else r, g, b = c, 0, x end
+  return {r = r + m, g = g + m, b = b + m, a = a or 1}
+end)lua";
+
+void AddColours(Library& library) {
+  const std::string colours = "Math/Colour";
+  const PinKind real = PinKind::kFloat;
+  const PinKind text = PinKind::kString;
+  const PinType colour{PinKind::kStruct, std::string(content::kLinearColourStruct)};
+
+  library.Add(Keyed(Pure("colour.hex_to_linear", "Hex To Linear Colour", colours, "\"#RRGGBB\" (or \"#RRGGBBAA\") as a linear colour: each channel 0 to 1 in linear light, the sRGB curve undone. Text that isn't a colour gives black.", {DataPin("Hex", text, "#FFFFFF")}, ValuePin("Colour", colour), [](Emitter& emit) {
+    emit.Helper("rf_srgb", kSrgbHelpers);
+    emit.Helper("rf_hex_to_linear", kHexToLinear);
+    return "rf_hex_to_linear(" + emit.Input("Hex") + ")";
+  }), "color rgb hex convert"));
+  library.Add(Keyed(Pure("colour.linear_to_hex", "Linear Colour To Hex", colours, "A linear colour as \"#RRGGBB\", the sRGB curve put back and each channel kept between 0 and 1.", {ValuePin("Colour", colour)}, DataPin("Hex", text), [](Emitter& emit) {
+    emit.Helper("rf_srgb", kSrgbHelpers);
+    emit.Helper("rf_linear_to_hex", kLinearToHex);
+    return "rf_linear_to_hex(" + emit.Input("Colour") + ")";
+  }), "color rgb hex convert"));
+
+  NodeDesc to_hsv{.id = "colour.linear_to_hsv", .title = "Linear Colour To HSV", .category = colours, .description = "A linear colour's hue in degrees (0 red, 120 green, 240 blue), saturation (0 to 1) and value (its brightest channel).", .keywords = "color hsv hue saturation value convert", .role = NodeRole::kPure};
+  to_hsv.pins = {{ValuePin("Colour", colour)}, {DataPin("Hue", real), DataPin("Saturation", real), DataPin("Value", real)}};
+  to_hsv.expression = [](Emitter& emit, std::string_view output) {
+    emit.Helper("rf_linear_to_hsv", kLinearToHsv);
+    const std::string field = output == "Hue" ? "h" : output == "Saturation" ? "s" : "v";
+    return "rf_linear_to_hsv(" + emit.Input("Colour") + ")." + field;
+  };
+  library.Add(std::move(to_hsv));
+
+  library.Add(Keyed(Pure("colour.hsv_to_linear", "HSV To Linear Colour", colours, "A linear colour from its hue in degrees (going round), saturation (0 to 1), value and alpha.", {DataPin("Hue", real, 0.0), DataPin("Saturation", real, 1.0), DataPin("Value", real, 1.0), DataPin("Alpha", real, 1.0)}, ValuePin("Colour", colour), [](Emitter& emit) {
+    emit.Helper("rf_hsv_to_linear", kHsvToLinear);
+    return "rf_hsv_to_linear(" + emit.Input("Hue") + ", " + emit.Input("Saturation") + ", " + emit.Input("Value") + ", " + emit.Input("Alpha") + ")";
+  }), "color hsv hue rainbow convert"));
+}
+
 void AddLogic(Library& library) {
   const std::string logic = "Logic";
   const PinKind boolean = PinKind::kBool;
@@ -1347,6 +1433,7 @@ void AddBuiltinNodes(Library& library) {
   AddTimers(library);
   AddDispatchers(library);
   AddMath(library);
+  AddColours(library);
   AddLogic(library);
   AddText(library);
   AddTables(library);
